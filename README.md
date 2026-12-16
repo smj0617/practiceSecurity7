@@ -1930,3 +1930,155 @@ API 응답은 바뀌지 않았습니다. 바뀐 것은 "테스트가 로그인�
   - A. 아닙니다. 커밋 008에서 `formLogin`·`httpBasic`을 껐으므로 이 서비스를 부르는 로그인 경로는 없습니다. 운영 코드에서 인증은 여전히 `CustomAuthenticationFilter`가 하고, 이 서비스는 지금 `@WithUserDetails`가 부르는 용도입니다.
 - Q. 쿠키 테스트와 잘못된 accessToken 테스트는 왜 그대로 두나요?
   - A. 그 테스트들은 필터가 쿠키나 헤더를 읽어 인증하는 과정 자체를 확인합니다. 어노테이션으로 로그인을 대신하면 그 과정을 건너뛰게 되어 테스트의 의미가 없어집니다.
+
+## 커밋 010: 인증 쿠키에 Secure·SameSite=Strict·1년 유효기간을 붙인다 (131강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`가 만드는 쿠키에 `Domain=localhost`, `Secure`, `SameSite=Strict`를 붙이고, 값이 있으면 유효기간을 1년으로 정함. 삭제 처리 `if` 블록을 두 줄 `if`/`else`로 바꾸고 주석 삭제 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인 테스트가 `apiKey`·`accessToken` 쿠키의 `Secure`, `SameSite`, `Max-Age`도 확인하도록 6줄 추가 |
+
+응답 본문(JSON)은 그대로이고, 바뀐 것은 `Set-Cookie` 헤더입니다(아래 "실제 서버에서 확인한 것").
+
+### 왜 바꾸나 (131강)
+
+- 로그인하면 서버는 `apiKey`·`accessToken`을 쿠키로 내려 줍니다. 이 두 값만 있으면 그 회원으로 인증되므로, 사실상 **비밀번호만큼 중요한 쿠키**입니다. 지금까지는 `Path=/`, `HttpOnly`만 붙어 있었습니다.
+- `HttpOnly`는 자바스크립트(`document.cookie`)로 쿠키를 읽지 못하게 막을 뿐입니다. 다음 두 가지는 막지 못합니다.
+  - **암호화되지 않은 HTTP로 쿠키가 오가는 것**: 중간에서 통신을 엿보면 쿠키 값을 그대로 볼 수 있습니다. → `Secure`를 붙이면 브라우저가 HTTPS 요청에만 이 쿠키를 실어 보냅니다.
+  - **다른 사이트가 우리 서버로 요청을 보내게 하는 것(CSRF)**: 악성 사이트의 폼이나 링크가 우리 API를 부르면, 브라우저가 우리 쿠키를 자동으로 실어 보내 사용자 몰래 글을 쓰거나 지울 수 있습니다. 커밋 008 전부터 `csrf`를 꺼 두었기 때문에 시큐리티의 CSRF 토큰도 없습니다. → `SameSite=Strict`를 붙이면 브라우저가 **다른 사이트에서 시작된 요청에는 이 쿠키를 아예 보내지 않습니다.**
+- 또 `Max-Age`가 없는 쿠키는 **세션 쿠키**라서 브라우저를 닫으면 사라집니다. 그러면 사용자는 브라우저를 다시 열 때마다 로그인해야 합니다. `accessToken`은 짧게 만료되더라도 필터가 `apiKey`로 새로 발급해 주므로, 쿠키 자체는 오래 두어도 됩니다. 그래서 유효기간을 1년으로 정했습니다.
+- `Domain=localhost`는 이 쿠키가 어느 호스트의 것인지를 명시합니다. 지금은 개발 환경이라 `localhost`이고, 나중에 프론트엔드(예: `localhost:3000`)와 API 서버(`localhost:8080`)가 포트만 다르게 떠도 같은 호스트의 쿠키로 함께 쓰입니다(쿠키는 포트를 구분하지 않습니다).
+
+### 코드 상세 설명
+
+> 줄 번호는 010 커밋 시점의 파일 기준입니다.
+
+**`Rq.java`**: 쿠키를 만드는 한 곳에서 보안 속성을 모두 붙인다
+
+- 왜 여기서 고치나: 쿠키를 만드는 곳은 `Rq.setCookie` 하나뿐입니다. 로그인(`ApiV1MemberController` 99·100줄), `accessToken` 재발급(`CustomAuthenticationFilter` 114줄), 로그아웃(`deleteCookie` → `setCookie(name, null)`)이 모두 이 메서드를 거칩니다. 그래서 이 메서드만 고치면 서버가 내려 주는 모든 인증 쿠키에 같은 속성이 붙습니다. 컨트롤러·필터마다 따로 붙였다면 한 곳을 빠뜨리기 쉬웠을 것입니다.
+
+전 (009):
+
+```java
+61      public void setCookie(String name, String value) {
+62          if (value == null) value = "";
+63  
+64          Cookie cookie = new Cookie(name, value);
+65          cookie.setPath("/");
+66          cookie.setHttpOnly(true);
+67  
+68          // 값이 없다면 해당 쿠키변수를 삭제하라는 뜻
+69          if (value.isBlank()) {
+70              cookie.setMaxAge(0);
+71          }
+72  
+73          resp.addCookie(cookie);
+74      }
+```
+
+후 (010):
+
+```java
+61      public void setCookie(String name, String value) {
+62          if (value == null) value = "";
+63  
+64          Cookie cookie = new Cookie(name, value);
+65          cookie.setPath("/");
+66          cookie.setHttpOnly(true);
+67          cookie.setDomain("localhost");
+68          cookie.setSecure(true);
+69          cookie.setAttribute("SameSite", "Strict");
+70  
+71          if (value.isBlank()) cookie.setMaxAge(0);
+72          else cookie.setMaxAge(60 * 60 * 24 * 365);
+73  
+74          resp.addCookie(cookie);
+75      }
+```
+
+- **[61]~[66]** 그대로입니다. `null`을 빈 문자열로 바꾸고([62]), 모든 경로에서 쓰이도록 `Path=/`([65]), 자바스크립트가 읽지 못하도록 `HttpOnly`([66])를 붙이는 것은 전과 같습니다.
+- **[67]** `cookie.setDomain("localhost")`: 추가. 응답 헤더에 `Domain=localhost`가 붙습니다. `Domain`을 빼면 브라우저는 "응답을 보낸 정확한 호스트"의 쿠키로만 저장하는데, 명시하면 어떤 호스트의 쿠키인지가 코드에 드러납니다. 지금은 개발용 값이라 문자열로 직접 적었습니다. 배포할 때는 실제 도메인으로 바꿔야 하므로, 나중에 설정 파일(`application.yml`)의 값으로 빼는 것이 자연스럽습니다. 이 커밋은 강의 범위대로 고정값으로 둡니다.
+  - 삭제할 때도 중요합니다. 브라우저는 이름·`Domain`·`Path`가 모두 같아야 "같은 쿠키"로 보고 지웁니다. `deleteCookie`도 이 `setCookie`를 거치므로 만들 때와 지울 때의 `Domain`·`Path`가 항상 같아서, 로그아웃이 쿠키를 제대로 지웁니다.
+- **[68]** `cookie.setSecure(true)`: 추가. `Secure` 속성으로, 브라우저가 이 쿠키를 HTTPS 요청에만 보냅니다. 위 "왜 바꾸나"처럼 통신을 엿보는 공격에서 `apiKey`·`accessToken`을 지키기 위해서입니다. 개발 중에는 서버가 `http://localhost`인데도 동작하는 이유는, 크롬 등 브라우저가 `localhost`를 "안전한 출처"로 취급해 `Secure` 쿠키를 허용하기 때문입니다.
+- **[69]** `cookie.setAttribute("SameSite", "Strict")`: 추가. `jakarta.servlet.http.Cookie`(서블릿 6)에는 `setSameSite` 같은 전용 메서드가 없고, 표준에 없는 속성은 `setAttribute(이름, 값)`으로 붙입니다. 톰캣이 이를 `SameSite=Strict`로 헤더에 씁니다. 값으로 `Lax`(다른 사이트에서 링크를 눌러 들어오는 GET 이동에는 보냄)도 있지만, 이 쿠키는 화면 이동이 아니라 API 호출 인증에만 쓰이므로 가장 엄격한 `Strict`를 골랐습니다. `None`은 다른 사이트 요청에도 보내므로 CSRF를 막지 못합니다.
+- **[71]** `if (value.isBlank()) cookie.setMaxAge(0);`: 바뀜. 전 [68]~[71]의 주석 + 중괄호 `if` 블록과 하는 일은 같습니다. 값이 비어 있으면(=`deleteCookie`에서 왔으면) `Max-Age=0`으로 "지금 지워라"를 뜻합니다. `else`가 생기면서 두 경우를 한눈에 나란히 보이도록 한 줄짜리 `if`/`else`로 줄였고, `if`/`else`가 의미를 그대로 보여 주므로 "값이 없다면 삭제하라는 뜻" 주석은 지웠습니다.
+- **[72]** `else cookie.setMaxAge(60 * 60 * 24 * 365);`: 추가. 값이 있으면 유효기간을 초 단위로 1년(60초 × 60분 × 24시간 × 365일 = 31,536,000초)으로 정합니다. 전에는 `setMaxAge`를 부르지 않아 기본값 `-1`(세션 쿠키, 브라우저를 닫으면 삭제)이었습니다. 계산식을 그대로 적은 것은 `31536000`보다 "1년"이라는 뜻이 바로 읽히기 때문입니다.
+- 줄 수: 속성 3줄([67]~[69])이 늘고, 주석 1줄 + `if` 블록 3줄(4줄)이 `if`/`else` 2줄로 줄어 전체가 1줄 늘었습니다. `resp.addCookie(cookie);`는 전 [73] → 후 [74], `deleteCookie`는 전 [76] → 후 [77]이 되었고 내용은 그대로입니다. 파일은 79줄에서 80줄이 되었습니다. import는 바뀌지 않았습니다(`Cookie`는 이미 [5]에서 import).
+
+**`ApiV1MemberControllerTest.java`**: 로그인 응답 쿠키의 새 속성을 확인한다
+
+- 왜 추가했나: 이 커밋의 목적은 "쿠키에 속성을 붙이는 것"인데, 기존 로그인 테스트는 값·`Path`·`HttpOnly`만 확인했습니다. 누군가 `setCookie`에서 `Secure`나 `SameSite`를 실수로 지워도 테스트가 통과해 버립니다. 그래서 로그인 테스트의 쿠키 검사에 새 속성 세 가지를 더했습니다.
+
+전 (009, 로그인 테스트의 쿠키 검사):
+
+```java
+108                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+109                              assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+110                              assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+111                              assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+112  
+113                              Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+114                              assertThat(accessTokenCookie.getValue()).isNotBlank();
+115                              assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+116                              assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+117                          }
+```
+
+후 (010):
+
+```java
+108                              Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+109                              assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
+110                              assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+111                              assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+112                              assertThat(apiKeyCookie.getSecure()).isTrue();
+113                              assertThat(apiKeyCookie.getAttribute("SameSite")).isEqualTo("Strict");
+114                              assertThat(apiKeyCookie.getMaxAge()).isEqualTo(60 * 60 * 24 * 365);
+115  
+116                              Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+117                              assertThat(accessTokenCookie.getValue()).isNotBlank();
+118                              assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+119                              assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+120                              assertThat(accessTokenCookie.getSecure()).isTrue();
+121                              assertThat(accessTokenCookie.getAttribute("SameSite")).isEqualTo("Strict");
+122                              assertThat(accessTokenCookie.getMaxAge()).isEqualTo(60 * 60 * 24 * 365);
+123                          }
+```
+
+- **[112]**, **[120]** `getSecure()`가 `true`인지: `Rq` [68]의 `Secure`를 확인합니다. `Cookie`의 getter 이름이 `isSecure`가 아니라 `getSecure`인 것은 서블릿 API가 옛날부터 그렇게 정해 둔 이름입니다(`isHttpOnly`와 모양이 다릅니다).
+- **[113]**, **[121]** `getAttribute("SameSite")`가 `"Strict"`인지: `Rq` [69]에서 `setAttribute`로 넣은 값을 같은 이름으로 꺼내 확인합니다.
+- **[114]**, **[122]** `getMaxAge()`가 1년(초)인지: `Rq` [72]의 `else` 쪽, 즉 값이 있는 쿠키에 1년이 붙는지 확인합니다. 값이 빈 쿠키의 `Max-Age=0`은 로그아웃 테스트가 이미 확인하고 있어서 그대로 둡니다.
+- `Domain`은 테스트에 넣지 않았습니다. 강의 범위가 `Secure`·`SameSite`·`Max-Age`이고, `Domain=localhost`는 배포 환경에 따라 바뀔 개발용 값이라 테스트에 고정해 두면 나중에 값을 바꿀 때마다 테스트도 함께 고쳐야 하기 때문입니다.
+- 6줄이 들어가서 로그인 테스트 아래의 줄이 모두 6줄씩 내려갔고 내용은 그대로입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0).
+
+- 구현 전에는(테스트만 추가하고 `Rq`를 고치기 전) `ApiV1MemberControllerTest`의 "로그인" 1개가 [112] `apiKeyCookie.getSecure()`에서 `Expecting value to be true but was false`로 실패했습니다.
+
+**실제 서버에서 확인한 것** (009 코드 서버와 010 코드 서버에 같은 요청, `Set-Cookie` 헤더)
+
+| 요청 | 009 | 010 |
+|---|---|---|
+| `POST /api/v1/members/login` (user1) | `apiKey=…; Path=/; HttpOnly` (`accessToken`도 같음) | `apiKey=…; Expires=(1년 뒤); Max-Age=31536000; Domain=localhost; Path=/; Secure; HttpOnly; SameSite=Strict` (`accessToken`도 같음) |
+| `DELETE /api/v1/members/logout` | `apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; HttpOnly` | `apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Domain=localhost; Path=/; Secure; HttpOnly; SameSite=Strict` |
+| `GET /api/v1/members/me` + 잘못된 accessToken (재발급) | `accessToken=…; Path=/; HttpOnly` | `accessToken=…; Expires=(1년 뒤); Max-Age=31536000; Domain=localhost; Path=/; Secure; HttpOnly; SameSite=Strict` |
+
+- 세 요청 모두 상태 코드(200)와 응답 JSON은 009와 같습니다. 010 서버에서 로그인으로 받은 `apiKey`·`accessToken`을 `Cookie` 헤더로 보내 `GET /api/v1/members/me`를 부르면 200 user1이 돌아와, 쿠키 인증도 그대로 동작합니다.
+- 로그아웃 응답에 `Max-Age=0` 대신 1970년 `Expires`가 찍히는 것은 톰캣이 `Max-Age=0`을 "이미 지난 만료 시각"으로 바꿔 쓰기 때문이며, 009와 같습니다. 브라우저는 둘 다 "즉시 삭제"로 처리합니다.
+
+**결과 화면**: 바뀐 것이 `Set-Cookie` 헤더뿐인데, Swagger UI는 브라우저가 감추는 `Set-Cookie` 응답 헤더를 보여 주지 못해 diff를 캡처했습니다.
+
+![커밋 010 변경점](docs/images/010-diff.png)
+
+### 확인 질문과 답
+
+- Q. `Secure`를 붙였는데 개발 서버는 `http://localhost`입니다. 로그인 쿠키가 저장되나요?
+  - A. 저장됩니다. 브라우저는 `localhost`를 HTTPS와 같은 "안전한 출처"로 취급해 `Secure` 쿠키를 받아 줍니다. 다만 `http://`로 접속하는 다른 호스트(예: 사내 IP로 띄운 서버)에서는 `Secure` 쿠키가 저장되지 않으므로, 배포할 때는 HTTPS가 필요합니다.
+- Q. `SameSite=Strict`면 나중에 프론트엔드(`localhost:3000`)에서 API(`localhost:8080`)를 부를 때 쿠키가 안 가나요?
+  - A. 갑니다. `SameSite`의 "같은 사이트"는 포트가 아니라 도메인(정확히는 등록 가능한 도메인과 스킴)으로 판단합니다. `localhost:3000`과 `localhost:8080`은 같은 사이트입니다. 막히는 것은 전혀 다른 도메인의 페이지에서 시작된 요청입니다.
+- Q. `HttpOnly`가 있는데 `SameSite`까지 필요한가요?
+  - A. 막는 공격이 다릅니다. `HttpOnly`는 우리 페이지에 끼어든 스크립트가 쿠키 **값을 읽는 것**(XSS로 탈취)을 막고, `SameSite`는 다른 사이트가 사용자 브라우저를 이용해 쿠키가 **자동으로 실린 요청을 보내게 하는 것**(CSRF)을 막습니다. 이 서버는 `csrf`를 꺼 두었으므로 `SameSite`가 CSRF를 막는 장치 역할을 합니다.
+- Q. 쿠키를 1년이나 두면 `accessToken`도 1년 동안 쓸 수 있나요?
+  - A. 아닙니다. 쿠키가 브라우저에 1년 남는 것일 뿐, `accessToken` 안의 만료 시각은 그대로입니다. 만료된 `accessToken`이 오면 필터가 `apiKey`로 회원을 확인하고 새 `accessToken`을 발급해 쿠키를 다시 씁니다(위 표의 세 번째 줄). 그래서 사용자는 1년 동안 다시 로그인하지 않아도 되고, 토큰 자체는 짧게 유지됩니다.

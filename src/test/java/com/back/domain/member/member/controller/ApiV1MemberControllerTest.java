@@ -109,11 +109,17 @@ public class ApiV1MemberControllerTest {
                             assertThat(apiKeyCookie.getValue()).isEqualTo(member.getApiKey());
                             assertThat(apiKeyCookie.getPath()).isEqualTo("/");
                             assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+                            assertThat(apiKeyCookie.getSecure()).isTrue();
+                            assertThat(apiKeyCookie.getAttribute("SameSite")).isEqualTo("Strict");
+                            assertThat(apiKeyCookie.getMaxAge()).isEqualTo(60 * 60 * 24 * 365);
 
                             Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
                             assertThat(accessTokenCookie.getValue()).isNotBlank();
                             assertThat(accessTokenCookie.getPath()).isEqualTo("/");
                             assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+                            assertThat(accessTokenCookie.getSecure()).isTrue();
+                            assertThat(accessTokenCookie.getAttribute("SameSite")).isEqualTo("Strict");
+                            assertThat(accessTokenCookie.getMaxAge()).isEqualTo(60 * 60 * 24 * 365);
                         }
                 );
     }
