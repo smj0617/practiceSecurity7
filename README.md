@@ -444,3 +444,263 @@
   - A. 동작은 하지만, 스프링이 설정한 매퍼와 규칙이 달라질 수 있습니다. 주입받으면 컨트롤러 응답을 만드는 것과 같은 매퍼를 쓰게 되어 응답 모양이 한 가지로 맞춰집니다.
 - Q. `"data": null`이 새로 붙었는데 프런트가 깨지지 않나요?
   - A. 필드가 하나 늘었을 뿐이고 `resultCode`·`msg`는 그대로입니다. 그리고 컨트롤러 쪽 오류 응답(예: 로그인 실패)은 원래부터 `"data": null`을 포함했으므로, 오히려 모든 오류 응답의 모양이 같아졌습니다.
+
+## 커밋 004: 시큐리티의 401·403 응답 JSON도 잭슨이 만든다 (125강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `RsData`·`ObjectMapper` import, `objectMapper` 필드 추가. `authenticationEntryPoint`(401-1)와 `accessDeniedHandler`(403-1)의 응답 본문을 텍스트 블록 대신 `objectMapper.writeValueAsString(new RsData<Void>(...))`로 만듦 |
+
+커밋 003에서 필터(`CustomAuthenticationFilter`)의 오류 응답을 잭슨으로 바꿨고, 이 커밋은 같은 125강의 남은 부분인 `SecurityConfig`를 같은 방식으로 정리합니다. 테스트는 바뀌지 않았습니다(401-1, 403-1을 확인하는 테스트가 이미 있음).
+
+### 왜 바꾸나 (125강)
+
+- 강의 설명: 커밋 003과 같은 "수동 JSON화 작업을 잭슨(`objectMapper`)을 이용해서 처리"를 `SecurityConfig`에도 적용합니다.
+- 커밋 003까지 `SecurityConfig`에는 손으로 쓴 JSON이 두 군데 남아 있었습니다.
+  - `authenticationEntryPoint`: 인증이 안 된 사용자가 로그인이 필요한 API를 부르면 시큐리티가 부르는 곳입니다. 401-1을 텍스트 블록으로 썼습니다.
+  - `accessDeniedHandler`: 로그인은 했지만 권한이 모자랄 때(예: 일반 회원이 `/api/*/adm/**`) 부르는 곳입니다. 403-1을 텍스트 블록으로 썼습니다.
+- 그대로 두면 생기는 문제는 커밋 003과 같습니다.
+  1. **응답 모양이 다른 오류와 달라집니다.** 커밋 003 이후 필터의 401-2·401-3과 컨트롤러 쪽 오류는 모두 `{"resultCode":…,"msg":…,"data":null}`입니다. 401-1·403-1만 `data`가 없고 여러 줄인 JSON으로 남습니다. 프런트 입장에서는 같은 "오류 응답"인데 모양이 두 가지가 됩니다.
+  2. **`RsData`가 바뀌어도 따라가지 않습니다.** 응답 모양을 정하는 곳이 `RsData` 레코드와 이 텍스트 블록 두 곳이 됩니다.
+  3. 지금 메시지는 고정 문자열이라 이스케이프 문제는 당장 없지만, 메시지를 바꾸다가 `"`를 넣으면 바로 깨진 JSON이 됩니다.
+- 이 커밋으로 프로젝트 안에서 오류 응답 JSON을 **손으로 쓰는 곳이 모두 없어집니다.** 모든 오류 응답이 `RsData` → 잭슨 한 경로로 만들어집니다.
+
+**응답이 달라지는 것**
+
+- 401-1: `{ "resultCode": "401-1", "msg": "로그인 후 이용해주세요." }`(여러 줄) → `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}`
+- 403-1: `{ "resultCode": "403-1", "msg": "권한이 없습니다." }`(여러 줄) → `{"resultCode":"403-1","msg":"권한이 없습니다.","data":null}`
+- `"data": null`이 붙는 이유와 `statusCode`가 빠지는 이유(`@JsonIgnore`)는 커밋 003과 같습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 004 커밋 시점의 파일 기준입니다.
+
+**`SecurityConfig.java`**: import 두 줄
+
+- 왜 추가했나: 응답 본문을 `RsData` 객체로 만들고, 그것을 `ObjectMapper`로 JSON 문자열로 바꾸기 위해 두 타입이 필요해졌습니다.
+
+전 (003):
+
+```java
+ 1  package com.back.global.security;
+ 2
+ 3  import lombok.RequiredArgsConstructor;
+ 4  import org.springframework.context.annotation.Bean;
+ ...
+10  import org.springframework.security.web.SecurityFilterChain;
+11  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+12
+13  @Configuration
+```
+
+후 (004):
+
+```java
+ 1  package com.back.global.security;
+ 2
+ 3  import com.back.global.rsData.RsData;
+ 4  import lombok.RequiredArgsConstructor;
+ 5  import org.springframework.context.annotation.Bean;
+ ...
+11  import org.springframework.security.web.SecurityFilterChain;
+12  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+13  import tools.jackson.databind.ObjectMapper;
+14
+15  @Configuration
+```
+
+- **[3]** `import com.back.global.rsData.RsData;`: 응답 본문의 모양을 정하는 레코드입니다. 컨트롤러·`GlobalExceptionHandler`·필터가 이미 이 타입으로 응답하므로, 시큐리티 오류도 같은 타입을 써야 모양이 하나로 맞습니다. 알파벳 순서상 `com.back…`이 `lombok…`보다 앞이라 맨 위에 들어갔습니다.
+  - 이 줄 때문에 아래 줄이 모두 1줄씩 내려갑니다(전 [3~11] → 후 [4~12]).
+- **[13]** `import tools.jackson.databind.ObjectMapper;`: 커밋 003의 필터와 같은 Jackson 3 패키지입니다. Spring Boot 4가 빈으로 등록하는 매퍼가 이 타입(의 하위 클래스 `JsonMapper`)이라서 `com.fasterxml.jackson.databind.ObjectMapper`(Jackson 2)로는 주입받을 수 없습니다. `tools…`가 `org…`보다 뒤라서 import 목록 맨 끝에 들어갔습니다.
+  - 이 줄까지 합쳐 아래 줄이 2줄씩 내려갑니다(전 [13] `@Configuration` → 후 [15]).
+
+**`SecurityConfig.java`**: `objectMapper` 필드
+
+- 왜 추가했나: 람다 안에서 쓸 매퍼를 스프링 빈에서 **주입받기** 위해서입니다.
+
+전 (003):
+
+```java
+13  @Configuration
+14  @RequiredArgsConstructor
+15  public class SecurityConfig {
+16      private final CustomAuthenticationFilter customAuthenticationFilter;
+17
+18      @Bean
+```
+
+후 (004):
+
+```java
+15  @Configuration
+16  @RequiredArgsConstructor
+17  public class SecurityConfig {
+18      private final CustomAuthenticationFilter customAuthenticationFilter;
+19      private final ObjectMapper objectMapper;
+20
+21      @Bean
+```
+
+- **[19]** `private final ObjectMapper objectMapper;`
+  - `final`이라서 [16]의 `@RequiredArgsConstructor`가 만드는 생성자 인자에 들어갑니다. 바로 위 `customAuthenticationFilter`와 같은 생성자 주입입니다. `SecurityConfig`도 `@Configuration` 빈이라 스프링이 만들 때 매퍼 빈을 넣어 줍니다.
+  - `filterChain(HttpSecurity http)` 메서드의 인자로 받지 않고 필드로 둔 이유: 강의 코드와 같고, 커밋 003의 필터와도 같은 방식입니다. `@Bean` 메서드 인자로 받아도 동작은 하지만, 클래스 안 두 람다가 함께 쓰는 의존성이므로 필드가 자연스럽습니다.
+  - `new ObjectMapper()`를 쓰지 않는 이유: 커밋 003과 같습니다. 컨트롤러 응답을 만드는 것과 같은 매퍼(같은 설정)를 써야 응답 규칙이 한 가지로 맞습니다.
+  - 이 한 줄로 아래 줄이 1줄 더(합쳐서 3줄) 내려갑니다(전 [18] `@Bean` → 후 [21]).
+
+**`SecurityConfig.java`**: `authenticationEntryPoint`의 401-1 본문
+
+- 왜 바꿨나: 위 "왜 바꾸나"의 이유로, 손으로 쓴 JSON을 `RsData` + 잭슨으로 바꿉니다.
+
+전 (003):
+
+```java
+52                                  .authenticationEntryPoint(
+53                                          (request, response, authException) -> {
+54                                              response.setContentType("application/json;charset=UTF-8");
+55
+56                                              response.setStatus(401);
+57                                              response.getWriter().write(
+58                                                      """
+59                                                              {
+60                                                                   "resultCode": "401-1",
+61                                                                   "msg": "로그인 후 이용해주세요."
+62                                                              }
+63                                                              """
+64                                              );
+65                                          }
+66                                  )
+```
+
+후 (004):
+
+```java
+55                                  .authenticationEntryPoint(
+56                                          (request, response, authException) -> {
+57                                              response.setContentType("application/json;charset=UTF-8");
+58
+59                                              response.setStatus(401);
+60                                              response.getWriter().write(
+61                                                      objectMapper.writeValueAsString(
+62                                                              new RsData<Void>(
+63                                                                      "401-1",
+64                                                                      "로그인 후 이용해주세요."
+65                                                              )
+66                                                      )
+67                                              );
+68                                          }
+69                                  )
+```
+
+- 전의 **[58~63]** 텍스트 블록 6줄을 지웠습니다. 필드 이름(`resultCode`, `msg`)과 JSON 문법(`{`, `"`, `,`)을 직접 적던 코드입니다.
+- **[61~66]** 같은 6줄 자리에 잭슨 호출을 넣었습니다. 줄 수가 같아서 이 블록 아래 줄 번호는 더 밀리지 않습니다(앞의 import·필드로 생긴 3줄만 밀림).
+  - **[61]** `objectMapper.writeValueAsString(...)`: [19]에서 주입받은 매퍼로 객체를 JSON 문자열로 바꿉니다. Jackson 3에서는 검사 예외를 던지지 않으므로 람다 안에 `try`를 넣지 않아도 됩니다. 이 람다는 원래 `IOException`(`getWriter()`)을 던질 수 있는 `AuthenticationEntryPoint.commence`라서, 어차피 예외 선언 문제는 없습니다.
+  - **[62]** `new RsData<Void>(...)`: 본문 데이터가 없는 오류 응답이라 타입 인자를 `Void`로 줬습니다. 필터가 다루는 `ServiceException`의 `RsData<Void>`와 같은 타입입니다.
+    - `new RsData<>(...)`(다이아몬드)로 쓰지 않은 이유: `writeValueAsString`의 인자 타입이 `Object`라서 다이아몬드가 추론할 대상이 없어 `RsData<Object>`가 됩니다. 결과 JSON은 같지만, "데이터 없음"이라는 뜻을 타입으로 드러내려고 `Void`를 직접 적었습니다.
+  - **[63~64]** 인자 두 개짜리 생성자 `RsData(String resultCode, String msg)`를 씁니다. 이 생성자는 `data`를 `null`로 채우고, `statusCode`는 `resultCode`의 앞부분 `"401"`을 숫자로 바꿔 채웁니다. 그래서 JSON에는 `"data":null`이 붙고, `statusCode`는 `@JsonIgnore`라서 나가지 않습니다.
+- **[57]** `setContentType`, **[59]** `setStatus(401)`은 그대로입니다(줄 번호만 3줄 내려감).
+  - `setStatus(401)`를 `RsData`의 `statusCode()`로 바꾸지 않은 이유: 강의 코드가 그대로 두었고, 여기서는 401-1이 고정이라 값이 어긋날 일이 없습니다. 객체를 변수로 꺼내 `setStatus(rsData.statusCode())`로 쓰면 숫자를 한 곳에서만 정할 수 있지만, 이 커밋의 목표(JSON을 손으로 쓰지 않기)와는 별개라 바꾸지 않았습니다.
+
+**`SecurityConfig.java`**: `accessDeniedHandler`의 403-1 본문
+
+- 왜 바꿨나: 바로 위 401-1과 같은 이유입니다. 두 곳 중 하나만 바꾸면 401과 403의 응답 모양이 서로 달라집니다.
+
+전 (003):
+
+```java
+67                                  .accessDeniedHandler(
+68                                          (request, response, accessDeniedException) -> {
+69                                              response.setContentType("application/json;charset=UTF-8");
+70
+71                                              response.setStatus(403);
+72                                              response.getWriter().write(
+73                                                      """
+74                                                              {
+75                                                                   "resultCode": "403-1",
+76                                                                   "msg": "권한이 없습니다."
+77                                                              }
+78                                                              """
+79                                              );
+80                                          }
+81                                  )
+```
+
+후 (004):
+
+```java
+70                                  .accessDeniedHandler(
+71                                          (request, response, accessDeniedException) -> {
+72                                              response.setContentType("application/json;charset=UTF-8");
+73
+74                                              response.setStatus(403);
+75                                              response.getWriter().write(
+76                                                      objectMapper.writeValueAsString(
+77                                                              new RsData<Void>(
+78                                                                      "403-1",
+79                                                                      "권한이 없습니다."
+80                                                              )
+81                                                      )
+82                                              );
+83                                          }
+84                                  )
+```
+
+- 전의 **[73~78]** 텍스트 블록 6줄을 지웠습니다.
+- **[76~81]** 401-1과 같은 모양의 6줄로 바꿨습니다.
+  - **[77]** `new RsData<Void>(...)`: `Void`인 이유는 401-1과 같습니다.
+  - **[78~79]** `"403-1"`, `"권한이 없습니다."`: 값은 전과 같습니다. 생성자가 `resultCode`에서 `statusCode` 403을 계산합니다.
+- **[72]** `setContentType`, **[74]** `setStatus(403)`은 그대로입니다(줄 번호만 3줄 내려감).
+- 파일 끝은 전 [86] `}` → 후 [89] `}`로, 전체 86줄이 89줄이 되었습니다(import 2줄 + 필드 1줄).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). 테스트 코드는 바꾸지 않았습니다.
+
+- 이 커밋의 변경을 지키는 기존 테스트
+  - 401-1: `ApiV1PostControllerTest`의 로그인 없이 글 쓰기 테스트(241줄 `jsonPath("$.resultCode").value("401-1")`)
+  - 403-1: `ApiV1AdmMemberControllerTest`(79줄, 128줄), `ApiV1AdmPostControllerTest`(69줄), `ApiV1PostControllerTest`(326줄), `ApiV1PostCommentControllerTest`(208줄)
+- 이 테스트들은 `jsonPath`로 `resultCode`·`msg`만 보므로, 고치기 전(여러 줄, `data` 없음)과 후(한 줄, `"data":null`) 모두 통과합니다. 즉 "구현 전에 실패하는" 테스트는 없고, 값이 그대로인지 지키는 안전망입니다.
+
+**실제 서버에서 확인한 것**
+
+| 요청 | 결과 |
+|---|---|
+| `GET /api/v1/members/me` (인증 정보 없음, 003 코드 서버) | 401, `{ "resultCode": "401-1", "msg": "로그인 후 이용해주세요." }` 여러 줄, `data` 없음 |
+| `GET /api/v1/adm/members` + user1 로그인 (003 코드 서버) | 403, `{ "resultCode": "403-1", "msg": "권한이 없습니다." }` 여러 줄, `data` 없음 |
+| `GET /api/v1/members/me` (인증 정보 없음, 004 코드 서버) | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}` |
+| `GET /api/v1/adm/members` + user1 로그인 (004 코드 서버) | 403, `{"resultCode":"403-1","msg":"권한이 없습니다.","data":null}` |
+| `GET /api/v1/adm/members` + admin 로그인 (004 코드 서버) | 200, 회원 목록 |
+
+- 셋째·넷째 줄이 커밋 003의 401-2·401-3과 같은 모양입니다. 이제 모든 오류 응답이 `resultCode`·`msg`·`data` 세 필드의 한 줄 JSON입니다.
+
+**결과 화면**
+
+전 (003): 401-1, 손으로 쓴 JSON(여러 줄, `data` 없음)
+
+![커밋 004 전 401-1](docs/images/004-me-before.png)
+
+후 (004): 401-1, 잭슨이 만든 JSON(`"data": null` 포함)
+
+![커밋 004 후 401-1](docs/images/004-me.png)
+
+전 (003): user1의 관리자 API 호출, 403-1
+
+![커밋 004 전 403-1](docs/images/004-adm-user1-before.png)
+
+후 (004): user1의 관리자 API 호출, 403-1
+
+![커밋 004 후 403-1](docs/images/004-adm-user1.png)
+
+### 확인 질문과 답
+
+- Q. 커밋 003에서 필터를 고쳤는데 왜 `SecurityConfig`도 따로 고치나요?
+  - A. 401-1·403-1은 필터가 아니라 시큐리티가 만드는 응답입니다. 필터는 "헤더가 잘못됐다"(401-2), "키가 틀렸다"(401-3)처럼 **인증을 시도하다 실패**한 경우를 처리합니다. 반면 인증 정보가 아예 없어서 로그인이 필요한 API에 못 들어갈 때(401-1)와 권한이 모자랄 때(403-1)는 필터 다음 단계에서 시큐리티가 `authenticationEntryPoint`·`accessDeniedHandler`를 부릅니다. 응답을 만드는 곳이 달라서 따로 고쳐야 합니다.
+- Q. `new RsData<Void>("401-1", "로그인 후 이용해주세요.")`에서 상태 코드 401은 어디서 정해지나요?
+  - A. 두 군데입니다. HTTP 상태 줄은 [59] `response.setStatus(401)`이 정하고, `RsData` 객체 안의 `statusCode`는 생성자가 `"401-1"`의 앞부분을 잘라 계산합니다. 후자는 `@JsonIgnore`라서 JSON 본문에는 나가지 않습니다.
+- Q. `SecurityConfig`가 `ObjectMapper`를 주입받는데, 순환 참조 같은 문제는 없나요?
+  - A. 없습니다. `ObjectMapper` 빈은 스프링 부트의 잭슨 자동 설정이 만드는 것이고 시큐리티 설정에 의존하지 않습니다. 실제로 서버가 정상 기동했고 테스트 40개가 통과했습니다.
+- Q. 이제 오류 JSON을 손으로 쓰는 곳이 남아 있나요?
+  - A. 없습니다. 필터(커밋 003), 시큐리티 설정(이 커밋), 컨트롤러·`GlobalExceptionHandler`(원래부터 스프링이 잭슨으로 직렬화) 모두 `RsData`를 잭슨이 JSON으로 만듭니다.
+
+**IntelliJ에서 열 파일**
+
+- `src/main/java/com/back/global/security/SecurityConfig.java`
