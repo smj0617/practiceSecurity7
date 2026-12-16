@@ -1588,3 +1588,345 @@
   - A. 아닙니다. 끈 것은 세션 고정 보호·동시 세션 제한 같은 **세션 관리 기능**입니다. 세션을 아예 쓰지 않게 하려면 반대로 `sessionManagement`를 켜 둔 채 정책을 `SessionCreationPolicy.STATELESS`로 정하는 방법이 따로 있습니다. 이 앱은 인증 정보를 세션에 저장하지 않아서, 지금도 로그인 응답에 `JSESSIONID`가 생기지 않습니다.
 - Q. `/login`, `/logout`은 `anyRequest().permitAll()`인데 왜 404인가요?
   - A. `permitAll()`은 "인증 없이 지나가도 된다"는 뜻일 뿐, 그 주소를 처리할 컨트롤러가 있다는 뜻이 아닙니다. 시큐리티를 통과한 뒤 맞는 컨트롤러도 정적 파일도 없으니 스프링 MVC가 404를 돌려줍니다. 변경 전 `/logout`이 302였던 것은 컨트롤러까지 가기 전에 시큐리티의 로그아웃 필터가 먼저 응답했기 때문입니다.
+
+## 커밋 009: 테스트는 `@WithUserDetails`로 로그인한다 (130강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/CustomUserDetailsService.java` | 새 파일. username으로 회원을 찾아 `SecurityUser`를 만들어 주는 `UserDetailsService` |
+| `src/main/java/com/back/domain/member/member/entity/Member.java` | 회원의 권한 목록을 돌려주는 `getAuthorities()`와 그 재료인 `getAuthoritiesAsStringList()` 추가, import 5줄 추가 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | 필터 안에서 직접 만들던 권한 목록을 `member.getAuthorities()`로 바꿈, 쓰지 않게 된 import 3줄 삭제 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1AdmMemberControllerTest.java` | 테스트 4개가 API 키 헤더 대신 `@WithUserDetails`로 로그인 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 테스트 1개(내 정보)가 `@WithUserDetails`로 로그인 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1AdmPostControllerTest.java` | 테스트 2개가 `@WithUserDetails`로 로그인, 쓰지 않게 된 `Member` import 삭제 |
+| `src/test/java/com/back/domain/post/post/controller/ApiV1PostControllerTest.java` | 테스트 8개가 `@WithUserDetails`로 로그인 |
+| `src/test/java/com/back/domain/post/postComment/controller/ApiV1PostCommentControllerTest.java` | 테스트 5개가 `@WithUserDetails`로 로그인, 쓰지 않게 된 `Member` import 삭제 |
+
+API 응답은 바뀌지 않았습니다. 바뀐 것은 "테스트가 로그인하는 방법"과 "권한 목록을 만드는 곳"입니다.
+
+### 왜 바꾸나 (130강)
+
+- 지금까지 로그인이 필요한 테스트는 모두 같은 세 단계를 거쳤습니다. ① `memberService.findByUsername("user1")`로 회원을 DB에서 꺼내고 ② `actor.getApiKey()`로 API 키를 얻고 ③ 요청에 `.header("Authorization", "Bearer " + actorApiKey)`를 붙입니다. 테스트 20개에 이 3~5줄이 반복되었고, 테스트가 정말 확인하려는 것(글 작성, 권한 없음 등)보다 "로그인 준비"가 먼저 눈에 들어왔습니다.
+- 스프링 시큐리티 테스트(`spring-boot-starter-security-test`, 이미 의존성에 있음)에는 `@WithUserDetails("user1")`가 있습니다. 테스트 메서드에 이 한 줄을 붙이면, 테스트가 실행되기 전에 **`UserDetailsService`에게 "user1을 찾아 달라"고 해서 받은 `UserDetails`로 `SecurityContext`를 채워 둡니다.** 그러면 요청에 헤더가 없어도 컨트롤러에서 `rq.getActor()`가 user1을 돌려줍니다.
+- 그런데 이 프로젝트에는 `UserDetailsService`가 없었습니다. 인증은 `CustomAuthenticationFilter`가 직접 하고 있었기 때문입니다. 그래서 `@WithUserDetails`만 붙이면 스프링 부트가 기본으로 만들어 두는 메모리 사용자 저장소(`InMemoryUserDetailsManager`, 사용자 `user` 하나뿐)에서 admin·user1을 찾게 되어 실패합니다. 우리 회원 테이블에서 찾아 주는 `CustomUserDetailsService`를 만든 이유입니다.
+- `CustomUserDetailsService`도 필터처럼 `SecurityUser`를 만들어야 하고, 그러려면 회원의 권한 목록이 필요합니다. 필터 안에 있던 "admin이면 `ROLE_ADMIN`" 계산을 두 곳에 복사하지 않도록 `Member.getAuthorities()`로 옮기고, 필터와 서비스가 둘 다 그것을 부르게 했습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 009 커밋 시점의 파일 기준입니다.
+
+**`CustomUserDetailsService.java`** (새 파일, 28줄): 회원 테이블에서 `UserDetails`를 만든다
+
+- 왜 추가했나: `@WithUserDetails`는 `UserDetailsService` 빈에게 사용자를 받아 옵니다. 이 빈이 없으면 스프링 부트 기본 저장소가 쓰이고, 거기에는 우리 회원(admin, user1, user3 …)이 없습니다. 회원 테이블을 보는 `UserDetailsService`가 있어야 테스트가 실제 회원으로 로그인할 수 있습니다.
+
+```java
+ 1  package com.back.global.security;
+ 2
+ 3  import com.back.domain.member.member.entity.Member;
+ 4  import com.back.domain.member.member.service.MemberService;
+ 5  import lombok.RequiredArgsConstructor;
+ 6  import org.springframework.security.core.userdetails.UserDetails;
+ 7  import org.springframework.security.core.userdetails.UserDetailsService;
+ 8  import org.springframework.security.core.userdetails.UsernameNotFoundException;
+ 9  import org.springframework.stereotype.Service;
+10
+11  @Service
+12  @RequiredArgsConstructor
+13  public class CustomUserDetailsService implements UserDetailsService {
+14      private final MemberService memberService;
+15
+16      @Override
+17      public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+18          Member member = memberService.findByUsername(username)
+19                  .orElseThrow(() -> new UsernameNotFoundException("사용자를 찾을 수 없습니다."));
+20
+21          return new SecurityUser(
+22                  member.getId(),
+23                  member.getUsername(),
+24                  member.getNickname(),
+25                  member.getAuthorities()
+26          );
+27      }
+28  }
+```
+
+- **[1]** 패키지: `SecurityUser`, `CustomAuthenticationFilter`, `SecurityConfig`와 같은 `global.security`에 두었습니다. 시큐리티가 쓰는 "사용자 정보 공급자"라서 회원 도메인(`domain.member`)이 아니라 시큐리티 설정 쪽에 모았습니다. 같은 패키지라 `SecurityUser`는 import 없이 씁니다.
+- **[3]~[9]** import: `Member`·`MemberService`는 회원을 찾는 데, `RequiredArgsConstructor`는 생성자 주입에, `UserDetails`·`UserDetailsService`·`UsernameNotFoundException`은 시큐리티 인터페이스를 구현하는 데, `Service`는 빈 등록에 씁니다.
+- **[11]** `@Service`: 스프링 빈으로 등록합니다. `@WithUserDetails`는 이름을 따로 정하지 않으면(`userDetailsServiceBeanName = ""`) **`UserDetailsService` 타입의 빈**을 찾아 씁니다. 빈이 하나만 있으면 되므로 이름을 맞출 필요가 없습니다. 또 이 빈이 생기면 스프링 부트는 기본 메모리 사용자 저장소를 만들지 않습니다(기본 저장소는 "`UserDetailsService` 빈이 없을 때만" 만들어지는 자동 설정이기 때문입니다).
+- **[12]** `@RequiredArgsConstructor`: `final` 필드 [14]를 받는 생성자를 롬복이 만들어, `MemberService`가 생성자로 주입됩니다. 프로젝트의 다른 빈(`CustomAuthenticationFilter` 등)과 같은 방식입니다.
+- **[13]** `implements UserDetailsService`: 시큐리티가 정한 "username을 주면 `UserDetails`를 돌려준다"는 약속입니다. 메서드가 `loadUserByUsername` 하나뿐인 인터페이스입니다.
+- **[14]** `MemberService`: 회원 조회는 이미 `MemberService.findByUsername`이 하고 있으므로 리포지터리를 직접 받지 않고 서비스를 씁니다. 필터([`CustomAuthenticationFilter`의 `memberService`])와 같은 의존 방향입니다.
+- **[16]~[17]** `loadUserByUsername(String username)`: `@WithUserDetails("user1")`의 `"user1"`이 이 `username`으로 들어옵니다.
+- **[18]~[19]** 회원을 찾고, 없으면 `UsernameNotFoundException`을 던집니다. 인터페이스가 "못 찾으면 이 예외"로 정해 두었기 때문에 `Optional`의 `orElseThrow`로 이 예외를 만듭니다. 우리 `ServiceException`을 던지지 않는 이유는, 이 메서드를 부르는 쪽이 우리 코드가 아니라 시큐리티(테스트 지원 포함)라서 시큐리티가 아는 예외여야 하기 때문입니다. 테스트에서 없는 username을 쓰면 이 예외 때문에 테스트가 시작 전에 실패하므로 오타를 바로 알 수 있습니다.
+- **[21]~[26]** `SecurityUser`를 만들어 돌려줍니다. 필터가 만드는 것과 **같은 클래스**여야 합니다. `Rq.getActor()`는 인증 정보의 주인(principal)이 `SecurityUser`일 때만 회원으로 바꿔 주므로(`filter(principal -> principal instanceof SecurityUser)`), 시큐리티 기본 `User`를 돌려주면 테스트에서 `rq.getActor()`가 `null`이 됩니다.
+  - **[22]** `member.getId()`, **[23]** `member.getUsername()`: `SecurityUser`의 id, username.
+  - **[24]** `member.getNickname()`: `SecurityUser`의 `name` 자리입니다. 필터는 `member.getName()`을 넘기는데, `Member.getName()`이 `nickname`을 그대로 돌려주므로 값은 같습니다.
+  - **[25]** `member.getAuthorities()`: 아래 `Member`에 새로 만든 메서드입니다. admin이면 `ROLE_ADMIN`이 들어 있어서, `@WithUserDetails("admin")` 테스트는 `/api/v1/adm/**`를 통과하고 `@WithUserDetails("user1")` 테스트는 403을 받습니다.
+
+**`Member.java`**: 권한 목록을 회원이 직접 만든다
+
+- 왜 추가했나: 권한 목록이 필터와 `CustomUserDetailsService` 두 곳에서 필요해졌습니다. "누가 관리자인가"는 회원의 성질(`isAdmin()`이 이미 `Member`에 있음)이므로, 그 판단을 `SimpleGrantedAuthority` 목록으로 바꾸는 일도 `Member`에 두면 두 곳이 같은 결과를 씁니다. 한쪽만 고쳐 권한이 어긋나는 일을 막습니다.
+
+전 (008):
+
+```java
+ 6  import lombok.Getter;
+ 7  import lombok.NoArgsConstructor;
+ 8
+ 9  import java.util.UUID;
+...
+47      public boolean isAdmin() {
+48          if ("system".equals(username)) return true;
+49          if ("admin".equals(username)) return true;
+50
+51          return false;
+52      }
+53  }
+```
+
+후 (009):
+
+```java
+ 6  import lombok.Getter;
+ 7  import lombok.NoArgsConstructor;
+ 8  import org.springframework.security.core.GrantedAuthority;
+ 9  import org.springframework.security.core.authority.SimpleGrantedAuthority;
+10
+11  import java.util.ArrayList;
+12  import java.util.Collection;
+13  import java.util.List;
+14  import java.util.UUID;
+...
+52      public boolean isAdmin() {
+53          if ("system".equals(username)) return true;
+54          if ("admin".equals(username)) return true;
+55
+56          return false;
+57      }
+58
+59      public Collection<? extends GrantedAuthority> getAuthorities() {
+60          return getAuthoritiesAsStringList()
+61                  .stream()
+62                  .map(SimpleGrantedAuthority::new)
+63                  .toList();
+64      }
+65
+66      private List<String> getAuthoritiesAsStringList() {
+67          List<String> authorities = new ArrayList<>();
+68
+69          if (isAdmin())
+70              authorities.add("ROLE_ADMIN");
+71
+72          return authorities;
+73      }
+74  }
+```
+
+- **[8]** `import ...GrantedAuthority;`: [59]의 반환 타입에 씁니다. 필터에 있던 import가 이리로 옮겨 왔습니다.
+- **[9]** `import ...SimpleGrantedAuthority;`: [62]에서 문자열을 권한 객체로 바꿀 때 씁니다. 이것도 필터에서 옮겨 왔습니다.
+- **[11]** `import java.util.ArrayList;`: [67]의 빈 목록. **[12]** `import java.util.Collection;`: [59]의 반환 타입. **[13]** `import java.util.List;`: [66]의 반환 타입과 [67]의 변수 타입. 시큐리티 import 2줄과 `java.util` import 3줄, 모두 5줄이 들어가서 아래가 5줄씩 내려갔습니다(`@Entity`: 전 [11] → 후 [16], `isAdmin()`: 전 [47] → 후 [52]).
+- **[59]** `public Collection<? extends GrantedAuthority> getAuthorities()`: 반환 타입을 `UserDetails.getAuthorities()`와 똑같이 맞췄습니다. 그래서 결과를 그대로 `SecurityUser` 생성자(`Collection<? extends GrantedAuthority> authorities`)에 넘길 수 있습니다. 이름도 시큐리티와 같게 해서 "시큐리티에 줄 권한 목록"이라는 뜻이 드러납니다. `@Getter`가 붙은 엔티티지만 `authorities`라는 필드는 없으므로 롬복 게터와 겹치지 않고, JPA도 필드만 보므로 컬럼이 생기지 않습니다.
+- **[60]~[63]** 문자열 목록([66])을 스트림으로 돌며 `SimpleGrantedAuthority::new`(문자열 하나를 받는 생성자)로 바꾸고 `toList()`로 모읍니다. `toList()`는 바꿀 수 없는 목록을 돌려주므로, 받은 쪽이 권한을 몰래 더할 수 없습니다.
+- **[66]** `private List<String> getAuthoritiesAsStringList()`: "어떤 권한 이름을 갖는가"만 정하는 부분을 나눴습니다. 나중에 권한이 늘어도(예: `ROLE_MEMBER`) 이 메서드에 `add` 한 줄만 더하면 되고, [59]의 변환 코드는 그대로입니다. 바깥에서 쓸 일이 없으므로 `private`입니다.
+- **[67]** 바꿀 수 있는 `ArrayList`로 시작합니다. 조건에 따라 `add`해야 하므로 `List.of()`(변경 불가)는 쓸 수 없습니다.
+- **[69]~[70]** `isAdmin()`이면 `"ROLE_ADMIN"`을 넣습니다. 필터에 있던 조건과 같습니다. `ROLE_` 접두사는 `SecurityConfig`의 `hasRole("ADMIN")`이 `ROLE_ADMIN` 권한을 찾기 때문에 붙입니다.
+- **[72]** 일반 회원이면 빈 목록이 돌아갑니다. 전에 필터가 `List.of()`를 넘기던 것과 같은 결과입니다.
+- 파일은 53줄에서 74줄이 되었습니다.
+
+**`CustomAuthenticationFilter.java`**: 권한 계산을 `Member`에 맡긴다
+
+- 왜 바꿨나: 같은 계산이 `Member.getAuthorities()`에 생겼으므로 필터에서 직접 만들던 코드를 지웠습니다. 결과는 같아서(admin이면 `ROLE_ADMIN` 하나, 아니면 빈 목록) 필터의 동작은 바뀌지 않습니다.
+
+전 (008):
+
+```java
+ 14  import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+ 15  import org.springframework.security.core.Authentication;
+ 16  import org.springframework.security.core.GrantedAuthority;
+ 17  import org.springframework.security.core.authority.SimpleGrantedAuthority;
+ 18  import org.springframework.security.core.context.SecurityContextHolder;
+ 19  import org.springframework.security.core.userdetails.UserDetails;
+ 20  import org.springframework.stereotype.Component;
+ 21  import org.springframework.web.filter.OncePerRequestFilter;
+ 22
+ 23  import java.io.IOException;
+ 24  import java.util.Collection;
+ 25  import java.util.List;
+ 26  import java.util.Map;
+...
+121          Collection<? extends GrantedAuthority> authorities = member.isAdmin() ?
+122                  List.of(new SimpleGrantedAuthority("ROLE_ADMIN")) : List.of();
+123
+124          UserDetails user = new SecurityUser(
+125                  member.getId(),
+126                  member.getUsername(),
+127                  member.getName(),
+128                  authorities
+129          );
+```
+
+후 (009):
+
+```java
+ 14  import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+ 15  import org.springframework.security.core.Authentication;
+ 16  import org.springframework.security.core.context.SecurityContextHolder;
+ 17  import org.springframework.security.core.userdetails.UserDetails;
+ 18  import org.springframework.stereotype.Component;
+ 19  import org.springframework.web.filter.OncePerRequestFilter;
+ 20
+ 21  import java.io.IOException;
+ 22  import java.util.List;
+ 23  import java.util.Map;
+...
+118          UserDetails user = new SecurityUser(
+119                  member.getId(),
+120                  member.getUsername(),
+121                  member.getName(),
+122                  member.getAuthorities()
+123          );
+```
+
+- 전 **[16]** `import ...GrantedAuthority;`, 전 **[17]** `import ...SimpleGrantedAuthority;` 삭제: 권한 객체를 이 파일에서 더는 만들지 않습니다. 두 타입은 이제 `Member`가 씁니다.
+- 전 **[24]** `import java.util.Collection;` 삭제: `authorities` 변수의 타입이었는데 변수가 없어졌습니다. `java.util.List`([22])는 지우지 않았습니다. [55]의 `List.of("/api/v1/members/login", …)`가 아직 쓰기 때문입니다.
+- import 3줄이 빠져서 아래가 3줄씩 올라갔습니다(`@Component`: 전 [28] → 후 [25]).
+- 전 **[121]~[123]** 삭제: 삼항 연산자로 권한 목록을 만들던 두 줄과 빈 줄입니다. 같은 일을 `Member.getAuthorities()`([`Member`의 59])가 합니다. 여기 3줄이 더 빠져서 `UserDetails user = …`는 전 [124] → 후 [118]이 되었습니다.
+- 후 **[122]** `authorities` → `member.getAuthorities()`: 지운 변수 대신 회원에게서 바로 받습니다. 이 필터의 `member`는 accessToken에서 꺼낸 경우 `new Member(id, username, name)`로 만든 객체(DB 조회 없음)인데, `isAdmin()`이 username만 보므로 이 객체로도 권한이 올바르게 나옵니다.
+- 파일은 144줄에서 138줄이 되었습니다.
+
+**테스트 5개 파일**: 로그인 준비 코드를 `@WithUserDetails` 한 줄로
+
+- 왜 바꿨나: 위 "왜 바꾸나"처럼, 테스트마다 반복되던 "회원 조회 → API 키 → `Authorization` 헤더"를 없애고 "누구로 로그인한 테스트인가"만 어노테이션으로 남기기 위해서입니다. 이제 요청에 인증 헤더가 없으므로 `CustomAuthenticationFilter`는 "apiKey·accessToken 둘 다 없음"으로 보고 그냥 통과시키고, 미리 채워 둔 `SecurityContext`가 그대로 쓰입니다.
+
+20개 테스트가 모두 같은 모양으로 바뀌었습니다. 대표로 `ApiV1PostControllerTest`의 "글 수정"(`t2`)을 전/후로 보입니다.
+
+전 (008):
+
+```java
+269      @Test
+270      @DisplayName("글 수정")
+271      void t2() throws Exception {
+272          int id = 1;
+273          Post post = postService.findById(id).get();
+274          Member actor = post.getAuthor();
+275          String actorApiKey = actor.getApiKey();
+276
+277          ResultActions resultActions = mvc
+278                  .perform(
+279                          put("/api/v1/posts/" + id)
+280                                  .header("Authorization", "Bearer " + actorApiKey)
+281                                  .contentType(MediaType.APPLICATION_JSON)
+```
+
+후 (009):
+
+```java
+259      @Test
+260      @DisplayName("글 수정")
+261      @WithUserDetails("user1")
+262      void t2() throws Exception {
+263          int id = 1;
+264
+265          ResultActions resultActions = mvc
+266                  .perform(
+267                          put("/api/v1/posts/" + id)
+268                                  .contentType(MediaType.APPLICATION_JSON)
+```
+
+- **[261]** `@WithUserDetails("user1")`: 테스트 메서드가 시작하기 전에 `CustomUserDetailsService.loadUserByUsername("user1")`이 불리고, 받은 `SecurityUser`로 `SecurityContext`가 채워집니다. 1번 글의 작성자가 user1이라서 user1로 로그인했습니다. 전에는 `post.getAuthor()`로 작성자를 꺼냈지만, 어노테이션 값은 컴파일할 때 정해진 문자열이어야 해서 이름을 직접 적습니다. 대신 "user1로 로그인한 테스트"라는 것이 메서드 위에서 바로 보입니다.
+- 전 **[273]~[275]** 삭제: 글 → 작성자 → API 키를 꺼내던 세 줄입니다. 로그인은 [261]이 하므로 필요 없습니다. "글 삭제"(`t3`)도 같은 세 줄이었고, 나머지 테스트는 `memberService.findByUsername(...)`과 `getApiKey()` 두 줄(대부분 뒤의 빈 줄 포함)이었습니다.
+- 전 **[280]** `.header("Authorization", "Bearer " + actorApiKey)` 삭제: 인증 헤더를 보내지 않아도 이미 로그인된 상태입니다. 이 헤더를 남겨 두면 필터가 API 키로 다시 인증해 `SecurityContext`를 덮어쓰게 되므로, 어노테이션과 헤더를 같이 두지 않습니다.
+- 각 파일에 `import org.springframework.security.test.context.support.WithUserDetails;`가 1줄씩 들어갔습니다. `@WithUserDetails`는 테스트 전용 라이브러리(`spring-security-test`)에 있으므로 `src/test`에서만 쓸 수 있고, 운영 코드에는 영향이 없습니다.
+
+파일별로 바뀐 줄 전부입니다. "추가"는 후 줄 번호, "삭제"는 전 줄 번호입니다.
+
+`ApiV1AdmMemberControllerTest.java` (131줄 → 120줄)
+
+| 위치 | 변경 |
+|---|---|
+| import | 후 [11] `WithUserDetails` import 추가. `Member` import([3])는 응답 검증(`List<Member> members = memberService.findAll();` 등)에서 아직 써서 그대로 |
+| "다건조회" `t1` | 후 [35] `@WithUserDetails("admin")` 추가 / 전 [35]~[37] 회원 조회·API 키·빈 줄 삭제 / 전 [41] 헤더 삭제 |
+| "다건조회, without permission" `t3` | 후 [64] `@WithUserDetails("user1")` 추가 / 전 [67]~[69] 삭제 / 전 [73] 헤더 삭제 |
+| "단건조회" `t2` | 후 [80] `@WithUserDetails("admin")` 추가 / 전 [86]~[88] 삭제 / 전 [94] 헤더 삭제 |
+| "단건조회, without permission" `t4` | 후 [105] `@WithUserDetails("user1")` 추가 / 전 [114]~[116] 삭제 / 전 [122] 헤더 삭제 |
+
+`ApiV1MemberControllerTest.java` (274줄 → 272줄)
+
+| 위치 | 변경 |
+|---|---|
+| import | 후 [14] `WithUserDetails` import 추가. `Member` import는 쿠키·잘못된 토큰 테스트가 아직 써서 그대로 |
+| "내 정보" `t3` | 후 [123] `@WithUserDetails("user1")` 추가 / 전 [123]~[125] 삭제 / 전 [129] 헤더 삭제 |
+
+- 같은 파일의 "내 정보, with apiKey Cookie"(`t4`, 전 [149]~[155])와 "엑세스 토큰이 만료되었거나 유효하지 않다면 apiKey를 통해서 재발급"(`t6`, 전 [205]~[211]) 테스트는 바꾸지 않았습니다. 두 테스트는 **쿠키·헤더로 들어온 인증 정보를 필터가 어떻게 처리하는지**가 확인 대상이라, 어노테이션으로 로그인을 건너뛰면 확인하려던 것이 사라집니다.
+
+`ApiV1AdmPostControllerTest.java` (72줄 → 66줄)
+
+| 위치 | 변경 |
+|---|---|
+| import | 전 [3] `import com.back.domain.member.member.entity.Member;` 삭제(이 파일에서 `Member`를 쓰던 곳이 모두 사라짐) / 후 [10] `WithUserDetails` import 추가 |
+| "count" `t1` | 후 [36] `@WithUserDetails("admin")` 추가 / 전 [37]~[39] 삭제 / 전 [43] 헤더 삭제 |
+| "count, without permission" `t2` | 후 [53] `@WithUserDetails("user1")` 추가 / 전 [57]~[59] 삭제 / 전 [63] 헤더 삭제 |
+
+`ApiV1PostControllerTest.java` (451줄 → 428줄)
+
+| 위치 | 변경 |
+|---|---|
+| import | 후 [15] `WithUserDetails` import 추가. `Member` import는 바꾸지 않은 "with wrong apiKey" 테스트들이, `Post` import는 "글 작성"의 검증(`postService.findLatest()`)이 아직 써서 그대로 |
+| "글 작성" `t1` | 후 [42] `@WithUserDetails("user1")` 추가 / 전 [42]~[44] 삭제 / 전 [48] 헤더 삭제 |
+| "글 작성, without title" `t7` | 후 [131] `@WithUserDetails("user1")` 추가 / 전 [134]~[136] 삭제 / 전 [140] 헤더 삭제 |
+| "글 작성, without content" `t8` | 후 [159] `@WithUserDetails("user1")` 추가 / 전 [165]~[167] 삭제 / 전 [171] 헤더 삭제 |
+| "글 작성, with wrong json syntax" `t9` | 후 [187] `@WithUserDetails("user1")` 추가 / 전 [196]~[198] 삭제 / 전 [208] 헤더 삭제 |
+| "글 수정" `t2` | 후 [261] `@WithUserDetails("user1")` 추가 / 전 [273]~[275] 삭제 / 전 [280] 헤더 삭제 (위 코드 블록) |
+| "글 수정, without permission" `t12` | 후 [288] `@WithUserDetails("user3")` 추가 / 전 [305]~[307] 삭제 / 전 [311] 헤더 삭제 |
+| "글 삭제" `t3` | 후 [315] `@WithUserDetails("user1")` 추가 / 전 [334]~[336] 글·작성자·API 키 삭제 / 전 [341] 헤더 삭제 |
+| "글 삭제, without permission" `t13` | 후 [336] `@WithUserDetails("user3")` 추가 / 전 [359]~[361] 삭제 / 전 [365] 헤더 삭제 |
+
+- "글 작성" `t1`에서 지운 `actor` 변수는 원래 응답 검증에 쓰이지 않았습니다(검증은 `postService.findLatest()`로 꺼낸 글의 값과 비교). 그래서 지워도 검증은 그대로입니다.
+- "글 단건조회", "글 단건조회, 404", "글 다건조회"는 원래 로그인 없이 부르는 API라 그대로입니다. "글 작성, with wrong apiKey, with valid accessToken", "글 작성, with wrong apiKey cookie, with valid accessToken cookie", "글 작성, without authorization header", "글 작성, with wrong authorization header"도 바꾸지 않았습니다. 필터가 헤더·쿠키를 어떻게 처리하는지가 확인 대상이기 때문입니다(아래 확인 질문 참고). `Member` import가 남은 것도 앞의 두 테스트가 쓰기 때문입니다.
+
+`ApiV1PostCommentControllerTest.java` (248줄 → 230줄)
+
+| 위치 | 변경 |
+|---|---|
+| import | 전 [3] `import com.back.domain.member.member.entity.Member;` 삭제 / 후 [14] `WithUserDetails` import 추가. `Post`·`PostComment` import는 조회 테스트가 아직 써서 그대로 |
+| "댓글 삭제" `t3` | 후 [102] `@WithUserDetails("user1")` 추가 / 전 [106]~[110] 글·댓글·작성자·API 키·빈 줄 삭제 / 전 [114] 헤더 삭제 |
+| "댓글 삭제, without permission" `t7` | 후 [123] `@WithUserDetails("user3")` 추가 / 전 [132]~[134] 삭제 / 전 [138] 헤더 삭제 |
+| "댓글 수정" `t4` | 후 [144] `@WithUserDetails("user1")` 추가 / 전 [156]~[160] 글·댓글·작성자·API 키·빈 줄 삭제 / 전 [164] 헤더 삭제 |
+| "댓글 수정, without permission" `t6` | 후 [171] `@WithUserDetails("user3")` 추가 / 전 [188]~[190] 삭제 / 전 [194] 헤더 삭제 |
+| "댓글 작성" `t5` | 후 [198] `@WithUserDetails("user1")` 추가 / 전 [216]~[217] 삭제 / 전 [222] 헤더 삭제 |
+
+- 1번 글의 1번 댓글 작성자가 user1이라서, 전에 `postComment.getAuthor()`로 꺼내던 작성자를 `"user1"`로 적었습니다. user3은 1번 글·댓글의 작성자가 아니므로 "without permission" 테스트에 그대로 씁니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0).
+
+- 구현 전에는(테스트에 `@WithUserDetails`만 붙이고 `CustomUserDetailsService`가 없을 때) 어노테이션을 붙인 테스트가 모두 시작 전에 실패했습니다. 예를 들어 `ApiV1AdmMemberControllerTest`는 4개 모두 `IllegalStateException: Unable to create SecurityContext using @WithUserDetails(... value="admin")`, 원인은 `UsernameNotFoundException: user not found`였습니다. 스프링 부트의 기본 메모리 저장소(로그에 `Using generated security password: …`가 찍힘)에서 admin을 찾았기 때문입니다.
+- `CustomUserDetailsService`를 넣은 뒤에는 기본 저장소가 만들어지지 않아 테스트 로그에서 `Using generated security password`가 사라졌습니다.
+
+**실제 서버에서 확인한 것** (009 코드 서버)
+
+| 요청 | 결과 |
+|---|---|
+| `GET /api/v1/members/me` (인증 정보 없음) | 401, `401-1` |
+| `GET /api/v1/members/me` (user1 `apiKey accessToken`) | 200, user1(id 3) |
+| `GET /api/v1/adm/members` (user1) | 403, `403-1` |
+| `GET /api/v1/adm/members` (admin) | 200, 회원 목록 |
+| `GET /api/v1/adm/posts/count` (admin) | 200, `{"all":4}` |
+
+- 권한 계산을 `Member.getAuthorities()`로 옮긴 뒤에도 필터의 인증·인가 결과가 커밋 008과 같습니다. 서버 시작 로그에도 `Using generated security password`가 더는 나오지 않습니다.
+
+**결과 화면**: API 응답이 바뀌지 않아 diff를 캡처했습니다.
+
+![커밋 009 변경점](docs/images/009-diff.png)
+
+### 확인 질문과 답
+
+- Q. `@WithUserDetails`로 로그인하면 `CustomAuthenticationFilter`는 아무 일도 안 하나요?
+  - A. 필터는 그대로 실행됩니다. 다만 요청에 `Authorization` 헤더도 `apiKey`·`accessToken` 쿠키도 없으므로 "인증 정보 없음"으로 보고 바로 다음 필터로 넘깁니다. 그 사이 `SecurityContext`에는 어노테이션이 미리 넣어 둔 `SecurityUser`가 남아 있어서, 인가(`hasRole("ADMIN")`)와 `rq.getActor()`가 그것을 씁니다.
+- Q. `@WithMockUser`도 있는데 왜 `@WithUserDetails`를 쓰나요?
+  - A. `@WithMockUser`는 DB를 보지 않고 이름·역할만 가진 시큐리티 기본 `User`를 만듭니다. 우리 `Rq.getActor()`는 principal이 `SecurityUser`여야 하고 회원 id도 필요하므로 `@WithMockUser`로는 `rq.getActor()`가 `null`이 됩니다. `@WithUserDetails`는 우리 `UserDetailsService`를 거치므로 실제 회원 id·권한이 들어간 `SecurityUser`를 받습니다.
+- Q. `CustomUserDetailsService`가 생겼으니 이제 시큐리티 폼 로그인도 되나요?
+  - A. 아닙니다. 커밋 008에서 `formLogin`·`httpBasic`을 껐으므로 이 서비스를 부르는 로그인 경로는 없습니다. 운영 코드에서 인증은 여전히 `CustomAuthenticationFilter`가 하고, 이 서비스는 지금 `@WithUserDetails`가 부르는 용도입니다.
+- Q. 쿠키 테스트와 잘못된 accessToken 테스트는 왜 그대로 두나요?
+  - A. 그 테스트들은 필터가 쿠키나 헤더를 읽어 인증하는 과정 자체를 확인합니다. 어노테이션으로 로그인을 대신하면 그 과정을 건너뛰게 되어 테스트의 의미가 없어집니다.
