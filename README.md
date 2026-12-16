@@ -1272,3 +1272,222 @@
   - A. 동작은 같습니다. 다만 범용 도구인 `Ut`가 이 앱의 설정 클래스 `AppConfig`를 import하게 됩니다. 넣어 주는 방식이면 `Ut`는 누가 매퍼를 넣는지 몰라도 되므로 다른 프로젝트에 그대로 가져가거나, 테스트에서 원하는 매퍼를 직접 넣어 쓸 수 있습니다.
 - Q. `@PostConstruct` 대신 생성자에서 넣으면 안 되나요?
   - A. 생성자 주입으로 바꾸면 가능합니다. 지금 코드는 세터 주입이라, 생성자가 실행되는 시점에는 아직 `objectMapper`가 비어 있습니다. `@PostConstruct`는 세터 주입까지 끝난 뒤에 불리므로 값이 들어 있는 것이 보장됩니다.
+
+## 커밋 007: 회원·관리자 API에도 Swagger 요약을 붙인다 (128강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1AdmMemberController.java` | `Operation` import 추가. `getItems()`에 `@Operation(summary = "다건 조회")`, `getItem()`에 `@Operation(summary = "단건 조회")` 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `Operation` import 추가. `join()`·`login()`·`logout()`·`me()`에 각각 `@Operation(summary = "가입" / "로그인" / "로그아웃" / "내 정보")` 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1AdmPostController.java` | `Operation` import 추가. `count()`에 `@Operation(summary = "전체 글 개수")` 추가 |
+
+테스트는 바뀌지 않았습니다. API 응답도 그대로이고, 바뀌는 것은 Swagger 문서(`/v3/api-docs`)와 Swagger UI 화면뿐입니다.
+
+### 왜 바꾸나 (128강)
+
+- Swagger UI는 API 하나를 한 줄로 보여 줍니다. 줄에는 HTTP 메서드, 경로, 그리고 **`summary`(요약)**가 나옵니다. `summary`가 없으면 경로만 보여서 `GET /api/v1/members/me`가 무엇을 하는지 경로를 읽고 짐작해야 합니다.
+- 글 API(`ApiV1PostController`)와 댓글 API(`ApiV1PostCommentController`), `HomeController`에는 이미 `@Operation(summary = …)`가 붙어 있었습니다. 그런데 **회원 API, 관리자 회원 API, 관리자 글 API 세 컨트롤러에는 없었습니다.** 그래서 Swagger UI에서 어떤 API에는 한글 설명이 있고 어떤 API에는 없는, 들쭉날쭉한 화면이 되었습니다.
+- 이 커밋은 남은 세 컨트롤러의 API 7개에 모두 `summary`를 붙여서, Swagger UI의 모든 API가 같은 모양(메서드 + 경로 + 한글 요약)으로 보이게 합니다.
+- `@Operation`은 **문서용 어노테이션**입니다. springdoc이 `/v3/api-docs` JSON을 만들 때만 읽고, 요청 처리(매핑, 트랜잭션, 보안)에는 아무 영향이 없습니다. 그래서 테스트도 응답도 바뀌지 않습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 007 커밋 시점의 파일 기준입니다.
+
+**`ApiV1AdmMemberController.java`**: import
+
+- 왜 추가했나: 아래 [28]·[39]에서 쓰는 `@Operation` 어노테이션 때문입니다.
+
+전 (006):
+
+```java
+ 5  import com.back.domain.member.member.service.MemberService;
+ 6  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+ 7  import io.swagger.v3.oas.annotations.tags.Tag;
+```
+
+후 (007):
+
+```java
+ 5  import com.back.domain.member.member.service.MemberService;
+ 6  import io.swagger.v3.oas.annotations.Operation;
+ 7  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+ 8  import io.swagger.v3.oas.annotations.tags.Tag;
+```
+
+- **[6]** `import io.swagger.v3.oas.annotations.Operation;`: 이미 쓰고 있는 `@Tag`, `@SecurityRequirement`와 같은 swagger-annotations 라이브러리(springdoc이 함께 가져옴)의 어노테이션입니다. 의존성을 새로 추가할 필요가 없습니다.
+- 위치: `io.swagger.v3.oas.annotations` 패키지 바로 아래 클래스라서, 하위 패키지(`.security`, `.tags`)의 import보다 앞에 옵니다(IntelliJ 기본 정렬). 1줄이 들어가서 아래 모든 줄이 1줄씩 내려갑니다(`@RestController`: 전 [17] → 후 [18]).
+
+**`ApiV1AdmMemberController.java`**: 두 API에 요약 붙이기
+
+- 왜 추가했나: 관리자용 회원 목록·회원 하나 조회 API가 Swagger UI에서 경로만 보였습니다. 글 API의 같은 역할 메서드(`ApiV1PostController`의 "다건 조회", "단건 조회")와 같은 이름을 붙여 용어를 맞췄습니다.
+
+전 (006):
+
+```java
+25      @GetMapping
+26      @Transactional(readOnly = true)
+27      public List<MemberWithUsernameDto> getItems() {
+...
+35      @GetMapping("/{id}")
+36      @Transactional(readOnly = true)
+37      public MemberWithUsernameDto getItem(@PathVariable int id) {
+```
+
+후 (007):
+
+```java
+26      @GetMapping
+27      @Transactional(readOnly = true)
+28      @Operation(summary = "다건 조회")
+29      public List<MemberWithUsernameDto> getItems() {
+...
+37      @GetMapping("/{id}")
+38      @Transactional(readOnly = true)
+39      @Operation(summary = "단건 조회")
+40      public MemberWithUsernameDto getItem(@PathVariable int id) {
+```
+
+- **[28]** `@Operation(summary = "다건 조회")`: Swagger UI에서 `GET /api/v1/adm/members` 줄 옆에 "다건 조회"가 나옵니다. 어느 컨트롤러의 다건 조회인지는 묶음 제목(`@Tag`의 "관리자용 API 회원 컨트롤러")이 알려 주므로 요약에 "회원"을 또 쓰지 않습니다.
+- **[39]** `@Operation(summary = "단건 조회")`: `GET /api/v1/adm/members/{id}` 줄에 나옵니다.
+- 어노테이션 위치: 매핑(`@GetMapping`)과 트랜잭션(`@Transactional`) 다음, 메서드 바로 위입니다. 글·댓글 컨트롤러에서 `@Operation`을 둔 자리와 같게 맞췄습니다. 어노테이션 순서는 동작에 영향이 없습니다.
+- `description`이 아니라 `summary`만 쓴 이유: `summary`는 접힌 줄에 바로 보이는 짧은 제목이고, `description`은 줄을 펼쳐야 보이는 긴 설명입니다. 목록에서 한눈에 구분하는 것이 목적이라 `summary`만 둡니다.
+- `[29]`의 `getItems()`부터 파일 끝까지 내용은 그대로이고, 줄 번호만 [6]의 import와 [28]의 어노테이션 때문에 2줄(`getItem` 이후는 3줄) 내려갔습니다. 파일은 42줄에서 45줄이 되었습니다.
+
+**`ApiV1MemberController.java`**: import
+
+- 왜 추가했나: 아래 네 API에 붙이는 `@Operation` 때문입니다.
+
+전 (006):
+
+```java
+ 9  import com.back.global.rsData.RsData;
+10  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+```
+
+후 (007):
+
+```java
+ 9  import com.back.global.rsData.RsData;
+10  import io.swagger.v3.oas.annotations.Operation;
+11  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+```
+
+- **[10]** `import io.swagger.v3.oas.annotations.Operation;`: `ApiV1AdmMemberController`와 같은 이유, 같은 정렬 규칙입니다. 1줄이 들어가서 `@SecurityRequirement` import부터 아래가 1줄씩 내려갑니다(`@RestController`: 전 [24] → 후 [25]).
+
+**`ApiV1MemberController.java`**: 네 API에 요약 붙이기
+
+- 왜 추가했나: 회원 컨트롤러는 가입·로그인·로그아웃·내 정보처럼 **성격이 전부 다른** API가 모여 있어서, 경로(`POST /api/v1/members`, `POST /api/v1/members/login` …)만으로는 특히 "가입"이 바로 읽히지 않습니다. 각각 한 단어로 역할을 적었습니다.
+
+전 (006):
+
+```java
+ 46      @PostMapping
+ 47      @Transactional
+ 48      public RsData<MemberDto> join(
+...
+ 81      @PostMapping("/login")
+ 82      @Transactional(readOnly = true)
+ 83      public RsData<MemberLoginResBody> login(
+...
+110      @DeleteMapping("/logout")
+111      public RsData<Void> logout() {
+...
+121      @GetMapping("/me")
+122      @Transactional(readOnly = true)
+123      public MemberWithUsernameDto me() {
+```
+
+후 (007):
+
+```java
+ 47      @PostMapping
+ 48      @Transactional
+ 49      @Operation(summary = "가입")
+ 50      public RsData<MemberDto> join(
+...
+ 83      @PostMapping("/login")
+ 84      @Transactional(readOnly = true)
+ 85      @Operation(summary = "로그인")
+ 86      public RsData<MemberLoginResBody> login(
+...
+113      @DeleteMapping("/logout")
+114      @Operation(summary = "로그아웃")
+115      public RsData<Void> logout() {
+...
+125      @GetMapping("/me")
+126      @Transactional(readOnly = true)
+127      @Operation(summary = "내 정보")
+128      public MemberWithUsernameDto me() {
+```
+
+- **[49]** `@Operation(summary = "가입")`: `POST /api/v1/members` 줄에 나옵니다. REST에서는 "회원 컬렉션에 POST = 회원 하나 생성"이라 경로에 `join`이 없으므로, 요약이 있어야 가입 API임을 바로 알 수 있습니다.
+- **[85]** `@Operation(summary = "로그인")`: `POST /api/v1/members/login` 줄에 나옵니다.
+- **[114]** `@Operation(summary = "로그아웃")`: `DELETE /api/v1/members/logout` 줄에 나옵니다. 이 메서드는 원래 `@Transactional`이 없어서(DB를 건드리지 않고 쿠키만 지움) `@DeleteMapping` 바로 다음에 붙였습니다.
+- **[127]** `@Operation(summary = "내 정보")`: `GET /api/v1/members/me` 줄에 나옵니다.
+- 줄 이동: [10]의 import 1줄 + 어노테이션이 하나씩 들어갈 때마다 1줄씩 더 내려갑니다. `join` 이후 2줄, `login` 이후 3줄, `logout` 이후 4줄, `me` 이후 5줄입니다. 메서드 본문은 하나도 바뀌지 않았고, 파일은 128줄에서 133줄이 되었습니다.
+
+**`ApiV1AdmPostController.java`**: import와 요약
+
+- 왜 추가했나: 관리자용 글 개수 API(`GET /api/v1/adm/posts/count`)도 Swagger UI에서 경로만 보였습니다.
+
+전 (006):
+
+```java
+ 3  import com.back.domain.post.post.service.PostService;
+ 4  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+25      @GetMapping("/count")
+26      @Transactional(readOnly = true)
+27      public AdmPostCountResBody count() {
+```
+
+후 (007):
+
+```java
+ 3  import com.back.domain.post.post.service.PostService;
+ 4  import io.swagger.v3.oas.annotations.Operation;
+ 5  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+26      @GetMapping("/count")
+27      @Transactional(readOnly = true)
+28      @Operation(summary = "전체 글 개수")
+29      public AdmPostCountResBody count() {
+```
+
+- **[4]** `import io.swagger.v3.oas.annotations.Operation;`: 위 두 파일과 같습니다. 1줄이 들어가서 아래가 1줄씩 내려갑니다(`@RestController`: 전 [12] → 후 [13]).
+- **[28]** `@Operation(summary = "전체 글 개수")`: "개수"만 쓰지 않고 "전체 글"을 붙인 이유는 응답(`AdmPostCountResBody`)의 필드 이름이 `all`이고, `postService.count()`가 조건 없이 `postRepository.count()`로 **모든 글**을 세기 때문입니다. 요약만 보고도 무엇을 세는지 알 수 있게 했습니다.
+- 파일은 32줄에서 34줄이 되었습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). 테스트 코드는 바꾸지 않았습니다.
+
+- 문서용 어노테이션만 붙인 커밋이라 응답이 바뀌지 않고, 그래서 "구현 전에 실패하는" 테스트도 없습니다. 기존 테스트가 그대로 통과하는 것으로 매핑·트랜잭션·보안 동작이 바뀌지 않았음을 확인했습니다.
+
+**실제 서버에서 확인한 것** (007 코드 서버, `GET /v3/api-docs`)
+
+| API | `summary` |
+|---|---|
+| `GET /api/v1/adm/members` | 다건 조회 |
+| `GET /api/v1/adm/members/{id}` | 단건 조회 |
+| `POST /api/v1/members` | 가입 |
+| `POST /api/v1/members/login` | 로그인 |
+| `DELETE /api/v1/members/logout` | 로그아웃 |
+| `GET /api/v1/members/me` | 내 정보 |
+| `GET /api/v1/adm/posts/count` | 전체 글 개수 |
+
+- springdoc이 만든 문서 JSON에 7개 요약이 모두 들어갔고, 이제 `summary`가 없는 API는 하나도 없습니다.
+
+**결과 화면**: API 응답이 바뀌지 않아 diff를 캡처했습니다.
+
+![커밋 007 변경점](docs/images/007-diff.png)
+
+### 확인 질문과 답
+
+- Q. `@Operation`을 빼먹으면 API가 동작하지 않나요?
+  - A. 동작합니다. springdoc은 `@Operation`이 없어도 `@GetMapping` 같은 매핑을 보고 API를 문서에 올립니다. 그때는 요약 없이 경로만 나오고, 내부 이름(`operationId`)은 메서드 이름(`getItems` 등)으로 정해집니다. 이 커밋 전의 회원 API가 그 상태였습니다.
+- Q. 요약을 꼭 한글로 써야 하나요?
+  - A. 규칙은 없습니다. 이미 있던 글·댓글 API의 요약이 한글("다건 조회", "작성" …)이라 같은 말투로 맞춘 것입니다. 한 Swagger 화면 안에서 말투가 섞이지 않는 것이 중요합니다.
+- Q. 관리자 회원 API와 글 API가 둘 다 "다건 조회"인데 헷갈리지 않나요?
+  - A. Swagger UI는 API를 `@Tag` 별로 묶어 보여 줍니다. "관리자용 API 회원 컨트롤러" 묶음 안의 "다건 조회"와 "API 글 컨트롤러" 묶음 안의 "다건 조회"로 나뉘어 보이고, 바로 옆에 경로도 나오므로 구분됩니다.
