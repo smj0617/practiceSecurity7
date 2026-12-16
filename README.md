@@ -2082,3 +2082,179 @@ API 응답은 바뀌지 않았습니다. 바뀐 것은 "테스트가 로그인�
   - A. 막는 공격이 다릅니다. `HttpOnly`는 우리 페이지에 끼어든 스크립트가 쿠키 **값을 읽는 것**(XSS로 탈취)을 막고, `SameSite`는 다른 사이트가 사용자 브라우저를 이용해 쿠키가 **자동으로 실린 요청을 보내게 하는 것**(CSRF)을 막습니다. 이 서버는 `csrf`를 꺼 두었으므로 `SameSite`가 CSRF를 막는 장치 역할을 합니다.
 - Q. 쿠키를 1년이나 두면 `accessToken`도 1년 동안 쓸 수 있나요?
   - A. 아닙니다. 쿠키가 브라우저에 1년 남는 것일 뿐, `accessToken` 안의 만료 시각은 그대로입니다. 만료된 `accessToken`이 오면 필터가 `apiKey`로 회원을 확인하고 새 `accessToken`을 발급해 쿠키를 다시 씁니다(위 표의 세 번째 줄). 그래서 사용자는 1년 동안 다시 로그인하지 않아도 되고, 토큰 자체는 짧게 유지됩니다.
+
+## 커밋 011: CORS 설정을 시큐리티로 옮기고 `WebMvcConfig`를 지운다 (132강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | 필터 체인 맨 앞에 `.cors(…)`를 넣고, CORS 규칙을 담은 `corsConfigurationSource()` 빈을 추가. 이를 위해 import 4줄(빈 줄 포함) 추가 |
+| `src/main/java/com/back/global/webMvc/WebMvcConfig.java` | 삭제. 스프링 MVC에 걸어 두었던 CORS 설정(`addCorsMappings`)은 이제 시큐리티가 맡음 |
+
+같은 출처(Swagger UI)에서 보내는 요청의 응답은 그대로이고, 바뀐 것은 **다른 출처(예: `http://localhost:3000`)에서 오는 요청**, 특히 브라우저가 먼저 보내는 `OPTIONS` 사전 요청(preflight)의 결과입니다(아래 "실제 서버에서 확인한 것").
+
+### 왜 바꾸나 (132강)
+
+- 브라우저는 다른 출처(스킴·호스트·포트 중 하나라도 다른 곳)의 페이지가 우리 API를 부르면, 응답에 `Access-Control-Allow-Origin` 같은 CORS 헤더가 있을 때만 그 응답을 자바스크립트에 넘겨 줍니다. 그리고 `Content-Type: application/json`인 `POST`나 `Authorization` 헤더가 붙은 요청처럼 "단순하지 않은" 요청은, 본 요청 전에 `OPTIONS` 메서드로 **사전 요청(preflight)** 을 먼저 보내 "이 출처·메서드·헤더를 허용하나요?"라고 묻습니다. 사전 요청에는 쿠키도 인증 헤더도 실리지 않습니다.
+- 지금까지는 `WebMvcConfig`가 스프링 MVC 쪽에서 CORS를 처리했습니다. 문제는 요청이 MVC(디스패처 서블릿)에 닿기 **전에** 스프링 시큐리티 필터 체인을 먼저 지난다는 것입니다.
+  - 사전 요청은 인증 정보가 없으므로, `OPTIONS /api/v1/posts`처럼 "`GET`만 `permitAll`이고 나머지는 `authenticated`"인 경로에서 시큐리티가 401을 돌려줍니다. MVC의 CORS 설정은 실행될 기회조차 없습니다. 결과적으로 **다른 출처의 프론트엔드에서는 글 쓰기·내 정보 조회 같은 API를 부를 수 없었습니다.**
+  - 또 시큐리티가 직접 만든 401·403 응답에는 CORS 헤더가 붙지 않아서, 브라우저가 그 응답 본문(`"로그인 후 이용해주세요."`)을 프론트엔드에 넘겨주지 않고 "CORS 오류"로만 보여 줍니다.
+- 그래서 CORS를 시큐리티 필터 체인 안에서, 인증·인가보다 **먼저** 처리하게 옮깁니다. `http.cors(…)`를 켜면 시큐리티가 `CorsFilter`를 체인 앞쪽에 넣고, 이 필터가 사전 요청이면 바로 답하고 끝내며, 본 요청이면 CORS 헤더를 붙인 뒤 다음 필터로 넘깁니다.
+- 같은 규칙이 두 곳(MVC와 시큐리티)에 있으면 한쪽만 고치는 실수가 생기므로, MVC 쪽 `WebMvcConfig`는 지웁니다. 이 클래스는 CORS 설정 하나만 하고 있었으므로 파일째 지웁니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 011 커밋 시점의 파일 기준입니다.
+
+**`SecurityConfig.java`**: CORS 규칙을 빈으로 만들고 필터 체인에 연결한다
+
+- 왜 여기인가: 위처럼 CORS는 인증보다 먼저 처리되어야 하고, 시큐리티 필터 체인의 순서는 이 파일이 정합니다. CORS 규칙(`corsConfigurationSource()`)도 같은 파일에 두어, 보안 관련 설정을 한 곳에서 보게 했습니다.
+
+import 전 (010):
+
+```java
+12  import org.springframework.security.web.SecurityFilterChain;
+13  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+14  
+15  @Configuration
+```
+
+import 후 (011):
+
+```java
+12  import org.springframework.security.web.SecurityFilterChain;
+13  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+14  import org.springframework.web.cors.CorsConfiguration;
+15  import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+16  
+17  import java.util.List;
+18  
+19  @Configuration
+```
+
+- **[14]** `CorsConfiguration`: 추가. "어떤 출처·메서드·헤더를 허용하는가"를 담는 스프링 웹의 설정 객체입니다. `WebMvcConfig`의 `CorsRegistry`는 MVC 전용이라, 시큐리티 필터가 읽을 수 있는 이 공통 타입으로 규칙을 만듭니다.
+- **[15]** `UrlBasedCorsConfigurationSource`: 추가. URL 패턴별로 `CorsConfiguration`을 등록해 두는 저장소이고, `CorsConfigurationSource` 인터페이스의 구현체입니다. 시큐리티의 `cors().configurationSource(…)`가 이 인터페이스를 받습니다.
+- **[17]** `java.util.List`: 추가. 허용 출처·메서드·헤더를 `List.of(…)`로 넘기기 위해서입니다. 자바 표준 import는 스프링 import와 빈 줄([16])로 떼어 두는 기존 정렬 방식을 따랐습니다.
+- import 4줄(빈 줄 포함)이 늘어 아래 줄이 모두 4줄씩 내려갔습니다. 전 [15] `@Configuration` → 후 [19], 전 [22] `http` → 후 [26].
+
+필터 체인 전 (010):
+
+```java
+21      public SecurityFilterChain filterChain(HttpSecurity http) {
+22          http
+23                  .authorizeHttpRequests(
+```
+
+필터 체인 후 (011):
+
+```java
+25      public SecurityFilterChain filterChain(HttpSecurity http) {
+26          http
+27                  .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+28                  .authorizeHttpRequests(
+```
+
+- **[27]** `.cors(cors -> cors.configurationSource(corsConfigurationSource()))`: 추가. 시큐리티에 CORS 처리를 켜고, 규칙은 아래 [98]~[117]의 빈에서 가져오라고 지정합니다. 이 줄이 있어야 시큐리티가 `CorsFilter`를 인증 필터(`CustomAuthenticationFilter`)와 인가보다 앞에 넣습니다. 그래서 사전 요청은 인증 검사에 닿기 전에 200으로 끝나고, 401·403 응답에도 CORS 헤더가 붙습니다.
+  - 체인 맨 앞에 쓴 것은 읽기 쉽게 하려는 것입니다. 실제 필터 순서는 메서드를 부른 순서가 아니라 시큐리티가 정한 순서로 정해지므로, 어디에 써도 `CorsFilter`는 인증보다 앞에 섭니다.
+  - `corsConfigurationSource()`를 직접 부르지만 `@Configuration` 클래스 안의 `@Bean` 메서드라서, 스프링이 새 객체를 만들지 않고 컨테이너에 등록된 같은 빈을 돌려줍니다.
+- 이 아래 [28]~[96]은 한 줄씩 내려갔을 뿐 내용은 그대로입니다. 전 [90] `return http.build();` → 후 [95].
+
+CORS 규칙 빈 (011, 추가):
+
+```java
+ 98      @Bean
+ 99      public UrlBasedCorsConfigurationSource corsConfigurationSource() {
+100          CorsConfiguration configuration = new CorsConfiguration();
+101  
+102          // 허용할 오리진 설정
+103          configuration.setAllowedOrigins(List.of("https://cdpn.io", "http://localhost:3000"));
+104          configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+105  
+106          // 자격 증명 허용 설정
+107          configuration.setAllowCredentials(true);
+108  
+109          // 허용할 헤더 설정
+110          configuration.setAllowedHeaders(List.of("*"));
+111  
+112          // CORS 설정을 소스에 등록
+113          UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+114          source.registerCorsConfiguration("/api/**", configuration);
+115  
+116          return source;
+117      }
+```
+
+- **[98]**, **[99]** `@Bean` + 반환 타입 `UrlBasedCorsConfigurationSource`: 규칙을 빈으로 등록합니다. 빈으로 두면 [27]이 이것을 쓰고, 다른 곳(예: 테스트)에서도 같은 규칙을 주입받을 수 있습니다. 반환 타입을 인터페이스(`CorsConfigurationSource`)가 아니라 구현체로 둔 것은 강의 코드를 따른 것으로, 동작은 같습니다.
+- **[100]** 빈 `CorsConfiguration`을 만듭니다. 아무것도 설정하지 않으면 어떤 출처도 허용하지 않는 상태입니다.
+- **[103]** `setAllowedOrigins`: 허용할 출처 두 곳입니다. 전 `WebMvcConfig` [13]과 같은 값입니다. `https://cdpn.io`는 강의에서 쓰는 CodePen 실행 화면의 출처이고, `http://localhost:3000`은 나중에 붙일 프론트엔드 개발 서버입니다. 여기에 없는 출처(예: 아래 표의 `https://evil.example`)의 사전 요청은 `CorsFilter`가 403 `Invalid CORS request`로 거절합니다.
+  - `"*"`(모든 출처)를 쓰지 않은 이유: [107]처럼 쿠키를 허용하는 설정에서는 표준상 `*`를 쓸 수 없고, 쓸 수 있다 해도 아무 사이트나 사용자의 인증 쿠키로 우리 API를 부르게 되기 때문입니다.
+- **[104]** `setAllowedMethods`: 바뀐 점이 있습니다. 전 `WebMvcConfig` [14]는 `GET, POST, PUT, DELETE, PATCH`였고, 여기에는 순서를 바꿔 `PATCH`를 `PUT` 옆에 두고 `OPTIONS`를 더했습니다. `OPTIONS`는 사전 요청 자체의 메서드라서 명시해 두었습니다. 지금 API에는 `PATCH`·`PUT`을 쓰는 곳이 없지만 전과 같은 범위를 유지했습니다.
+- **[107]** `setAllowCredentials(true)`: 전 `WebMvcConfig` [16]과 같습니다. 응답에 `Access-Control-Allow-Credentials: true`가 붙어, 프론트엔드가 `credentials: "include"`로 보낸 요청에 쿠키(`apiKey`·`accessToken`)가 실리고 그 응답을 읽을 수 있습니다. 이 서버는 쿠키로 인증하므로 꼭 필요합니다.
+- **[110]** `setAllowedHeaders(List.of("*"))`: 전 `WebMvcConfig` [15]와 같습니다. 사전 요청이 묻는 요청 헤더(`Authorization`, `Content-Type` 등)를 모두 허용합니다. 이 서버는 `Authorization: Bearer …` 헤더로도 인증하므로 이것이 막히면 헤더 인증을 쓸 수 없습니다.
+- **[113]**, **[114]** 저장소를 만들고 `/api/**` 경로에만 이 규칙을 등록합니다. 전 `WebMvcConfig` [12] `addMapping("/api/**")`과 같은 범위입니다. Swagger UI(`/swagger-ui/**`)나 H2 콘솔처럼 같은 출처에서만 쓰는 경로에는 CORS를 열 이유가 없습니다.
+- **[116]** 완성된 저장소를 돌려줍니다.
+- 빈 줄과 주석 4줄([102]·[106]·[109]·[112])은 강의 코드 그대로이며, 설정 묶음을 나눠 읽기 쉽게 합니다.
+- 파일은 92줄에서 118줄이 되었습니다.
+
+**`WebMvcConfig.java`**: 삭제
+
+전 (010, 파일 전체):
+
+```java
+ 1  package com.back.global.webMvc;
+ 2  
+ 3  import org.springframework.context.annotation.Configuration;
+ 4  import org.springframework.web.servlet.config.annotation.CorsRegistry;
+ 5  import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+ 6  
+ 7  @Configuration
+ 8  public class WebMvcConfig implements WebMvcConfigurer {
+ 9      @Override
+10      public void addCorsMappings(CorsRegistry registry) {
+11          registry
+12                  .addMapping("/api/**")
+13                  .allowedOrigins("https://cdpn.io", "http://localhost:3000")
+14                  .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH")
+15                  .allowedHeaders("*")
+16                  .allowCredentials(true);
+17      }
+18  }
+```
+
+후 (011): 파일 없음. `com.back.global.webMvc` 패키지에 남은 파일이 없어 폴더도 사라졌습니다.
+
+- **[1]~[18]** 전부 삭제. 이 클래스가 하던 일은 `addCorsMappings` 하나, 즉 MVC 단계의 CORS 처리뿐이었습니다. 그 규칙은 [12]~[16]이 그대로 `SecurityConfig` [103]·[104]·[107]·[110]·[114]로 옮겨 갔습니다.
+- 왜 남겨 두지 않나: 남겨 두면 시큐리티의 `CorsFilter`가 이미 헤더를 붙인 응답에 MVC가 다시 같은 처리를 하는 셈이고, 무엇보다 규칙이 두 곳에 있으면 한쪽만 고쳐 서로 달라질 수 있습니다. 시큐리티가 앞단에서 모든 요청을 처리하므로 MVC 쪽 설정은 더 쓸모가 없습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). CORS는 기존 테스트가 다루지 않는 부분이라 테스트는 바뀌지 않았고, 아래처럼 실제 서버로 확인했습니다.
+
+**실제 서버에서 확인한 것** (010 코드 서버와 011 코드 서버에 같은 요청)
+
+| 요청 | 010 | 011 |
+|---|---|---|
+| `OPTIONS /api/v1/members/me` (사전 요청, `Origin: http://localhost:3000`, `GET`, 헤더 `authorization`) | 401 `로그인 후 이용해주세요.`, CORS 헤더 없음 | 200, `Access-Control-Allow-Origin: http://localhost:3000`, `Allow-Methods: GET,POST,PUT,PATCH,DELETE,OPTIONS`, `Allow-Headers: authorization`, `Allow-Credentials: true` |
+| `OPTIONS /api/v1/posts` (사전 요청, `:3000`, `POST`, 헤더 `content-type`) | 401, CORS 헤더 없음 | 200, 위와 같은 헤더(`Allow-Headers: content-type`) |
+| `OPTIONS /api/v1/posts` (사전 요청, `:3000`, `GET`) | 401, CORS 헤더 없음 | 200, CORS 헤더 있음 |
+| `OPTIONS /api/v1/posts` (사전 요청, `Origin: https://evil.example`) | 401 | 403 `Invalid CORS request` |
+| `GET /api/v1/posts` (`Origin: http://localhost:3000`) | 200, `Allow-Origin: http://localhost:3000`, `Allow-Credentials: true` | 같음 |
+| `GET /api/v1/members/me` (`:3000`, 인증 없음) | 401, CORS 헤더 없음 | 401, `Allow-Origin: http://localhost:3000`, `Allow-Credentials: true` |
+| `GET /api/v1/posts` (`Origin` 없음, 같은 출처) | 200 | 같음 |
+
+- 010에서는 `GET /api/v1/posts`처럼 시큐리티가 통과시킨 요청만 MVC의 CORS 설정이 헤더를 붙였습니다. 사전 요청과 시큐리티가 직접 만든 401에는 헤더가 없어서, 브라우저에서는 둘 다 "CORS 오류"가 됩니다.
+- 011에서는 사전 요청이 인증 검사 전에 200으로 끝나고, 401 응답에도 CORS 헤더가 붙어 프론트엔드가 `"로그인 후 이용해주세요."`를 읽을 수 있습니다. 허용하지 않은 출처는 사전 요청 단계에서 403으로 막힙니다.
+
+**결과 화면**: 같은 출처인 Swagger UI의 응답은 010과 같고, 바뀐 것은 다른 출처의 사전 요청과 CORS 헤더라 Swagger UI로는 보여 줄 수 없어 diff를 캡처했습니다.
+
+![커밋 011 변경점](docs/images/011-diff.png)
+
+### 확인 질문과 답
+
+- Q. `WebMvcConfig`에 CORS 설정이 있었는데 왜 다른 출처에서 글 쓰기가 안 됐나요?
+  - A. 요청은 MVC보다 시큐리티 필터 체인을 먼저 지납니다. 브라우저의 사전 요청(`OPTIONS`)에는 쿠키·인증 헤더가 없으므로, `OPTIONS /api/v1/posts`는 `authenticated()` 규칙에 걸려 시큐리티가 401로 끝내 버립니다. MVC의 CORS 설정은 실행되지 못했고, 사전 요청이 실패하면 브라우저는 본 요청(`POST`)을 아예 보내지 않습니다.
+- Q. `.cors(…)`를 `authorizeHttpRequests`보다 위에 써야 CORS가 먼저 처리되나요?
+  - A. 아닙니다. 필터 순서는 시큐리티가 정해 둔 순서를 따르므로 어디에 써도 `CorsFilter`는 인증·인가 필터보다 앞에 놓입니다. 맨 앞에 쓴 것은 실제 처리 순서와 읽는 순서를 맞춰 읽기 쉽게 하려는 것입니다.
+- Q. 사전 요청을 인증 없이 통과시키면 보안에 문제가 없나요?
+  - A. 사전 요청은 "이 요청을 보내도 되나요?"라고 묻기만 하고, 컨트롤러를 실행하지 않습니다. `CorsFilter`가 CORS 헤더만 담아 바로 응답하고 끝냅니다. 실제 데이터를 다루는 본 요청은 그 뒤에 따로 오고, 그때는 기존처럼 인증·인가를 그대로 거칩니다.
+- Q. 허용 목록에 없는 출처에서 보낸 요청은 서버가 막나요?
+  - A. 사전 요청은 `CorsFilter`가 403으로 막습니다. 하지만 사전 요청이 필요 없는 단순 요청(예: 쿠키 없는 `GET`)은 서버가 처리해 응답을 보내고, 응답에 허용 헤더가 없으니 **브라우저가** 그 응답을 페이지에 넘겨주지 않는 방식으로 막습니다. CORS는 브라우저가 지키는 규칙이라 curl 같은 도구의 요청은 막지 못하며, 그런 요청은 인증·인가가 막습니다.
