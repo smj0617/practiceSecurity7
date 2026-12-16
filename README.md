@@ -1491,3 +1491,100 @@
   - A. 규칙은 없습니다. 이미 있던 글·댓글 API의 요약이 한글("다건 조회", "작성" …)이라 같은 말투로 맞춘 것입니다. 한 Swagger 화면 안에서 말투가 섞이지 않는 것이 중요합니다.
 - Q. 관리자 회원 API와 글 API가 둘 다 "다건 조회"인데 헷갈리지 않나요?
   - A. Swagger UI는 API를 `@Tag` 별로 묶어 보여 줍니다. "관리자용 API 회원 컨트롤러" 묶음 안의 "다건 조회"와 "API 글 컨트롤러" 묶음 안의 "다건 조회"로 나뉘어 보이고, 바로 옆에 경로도 나오므로 구분됩니다.
+
+## 커밋 008: REST API에서 쓰지 않는 시큐리티 기능을 명시적으로 끈다 (129강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `.csrf(...)` 다음에 `.formLogin(...)`, `.logout(...)`, `.httpBasic(...)`, `.sessionManagement(...)`를 `AbstractHttpConfigurer::disable`로 끄는 4줄 추가 |
+
+테스트는 바뀌지 않았습니다. `/api/**` 응답도 그대로이고, 달라진 것은 스프링 시큐리티가 기본으로 처리하던 `/logout` 주소뿐입니다(아래 "실제 서버에서 확인한 것").
+
+### 왜 바꾸나 (129강)
+
+- 스프링 시큐리티는 원래 **서버가 HTML 화면을 그려 주는 웹사이트**를 기준으로 만들어졌습니다. 그래서 로그인 폼(`formLogin`), 로그아웃 주소(`logout`), 브라우저 기본 로그인 창(`httpBasic`), 세션으로 로그인 상태를 관리하는 기능(`sessionManagement`) 같은 것을 갖추고 있습니다.
+- 이 프로젝트는 **REST API 서버**입니다. 로그인은 `POST /api/v1/members/login`이 JSON으로 받고, 로그아웃은 `DELETE /api/v1/members/logout`이 쿠키를 지우며, 인증은 `CustomAuthenticationFilter`가 요청마다 `apiKey`·`accessToken`을 읽어서 합니다. 시큐리티의 위 네 기능은 하나도 쓰지 않습니다.
+- 강의 제목처럼 **꼭 꺼야 동작하는 것은 아닙니다.** 다만 설정에 "끈다"고 적어 두면, `SecurityConfig`만 읽고도 "이 서버는 폼 로그인·HTTP Basic·시큐리티 로그아웃·세션 관리를 쓰지 않는다"는 것을 바로 알 수 있습니다. 적지 않으면 각 기능이 켜져 있는지 꺼져 있는지 스프링 부트의 기본값을 따로 찾아봐야 합니다.
+- 실제로 이 중 하나는 **켜져 있었습니다.** 스프링 부트가 넘겨 주는 `HttpSecurity`에는 `logout`이 기본으로 들어 있어서, 변경 전 서버는 `/logout`으로 요청이 오면 시큐리티가 가로채 `/login?logout`으로 보내는(302) 응답을 했습니다. 우리 앱에는 `/login` 화면이 없으니 쓸모없는 응답입니다. 이 커밋 뒤에는 `/logout`이 다른 없는 주소처럼 404가 됩니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 008 커밋 시점의 파일 기준입니다.
+
+**`SecurityConfig.java`**: 쓰지 않는 기능 끄기
+
+- 왜 추가했나: 위 "왜 바꾸나"처럼, REST API에서 쓰지 않는 시큐리티 기능을 설정에 드러내 끄기 위해서입니다. 바로 위의 `.csrf(AbstractHttpConfigurer::disable)`([50])도 같은 이유(쿠키 세션 기반 폼 전송을 막는 기능이라 API 서버에는 필요 없음)로 이미 꺼 두었던 것이라, 그 아래에 나란히 두었습니다.
+
+전 (007):
+
+```java
+44                  .headers(
+45                          headers -> headers
+46                                  .frameOptions(
+47                                          HeadersConfigurer.FrameOptionsConfig::sameOrigin
+48                                  )
+49                  )
+50                  .csrf(AbstractHttpConfigurer::disable)
+51                  .addFilterBefore(customAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+52                  .exceptionHandling(
+```
+
+후 (008):
+
+```java
+44                  .headers(
+45                          headers -> headers
+46                                  .frameOptions(
+47                                          HeadersConfigurer.FrameOptionsConfig::sameOrigin
+48                                  )
+49                  )
+50                  .csrf(AbstractHttpConfigurer::disable)
+51                  .formLogin(AbstractHttpConfigurer::disable)
+52                  .logout(AbstractHttpConfigurer::disable)
+53                  .httpBasic(AbstractHttpConfigurer::disable)
+54                  .sessionManagement(AbstractHttpConfigurer::disable)
+55                  .addFilterBefore(customAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+56                  .exceptionHandling(
+```
+
+- 네 줄 모두 모양이 같습니다. `.기능(설정 람다)`에 `AbstractHttpConfigurer::disable`을 넘깁니다. 각 기능의 설정 객체(`FormLoginConfigurer`, `LogoutConfigurer` …)는 모두 `AbstractHttpConfigurer`를 상속하고, `disable()`은 그 설정을 `HttpSecurity`에서 빼 버려 관련 필터가 만들어지지 않게 합니다. `configurer -> configurer.disable()`을 메서드 참조로 줄여 쓴 것입니다. 이미 import된 `AbstractHttpConfigurer`([10])를 그대로 쓰므로 import는 바뀌지 않았습니다.
+- **[51]** `.formLogin(AbstractHttpConfigurer::disable)`: 폼 로그인을 끕니다. 켜면 시큐리티가 `GET /login` 로그인 화면과 `POST /login`(아이디·비밀번호 폼 처리)을 만들어 줍니다. 우리 로그인은 JSON을 받는 `POST /api/v1/members/login`이므로 필요 없습니다. 스프링 부트가 넘겨 주는 `HttpSecurity`에는 폼 로그인이 원래 켜져 있지 않아서(변경 전에도 `GET /login`은 404), 이 줄은 동작을 바꾸지 않고 **"쓰지 않는다"를 적어 두는 역할**입니다.
+- **[52]** `.logout(AbstractHttpConfigurer::disable)`: 시큐리티의 로그아웃 처리를 끕니다. 이 기능은 `/logout` 요청을 필터에서 가로채 인증 정보를 지우고 `/login?logout`으로 보냅니다. 우리 로그아웃은 컨트롤러의 `DELETE /api/v1/members/logout`이 `apiKey`·`accessToken` 쿠키를 지우는 방식이라 겹칠 이유가 없습니다. 네 줄 중 **실제 동작이 바뀌는 줄**입니다(302 → 404). 경로가 `/logout`과 `/api/v1/members/logout`으로 달라서, 우리 로그아웃 API는 전에도 지금도 시큐리티 로그아웃과 부딪히지 않습니다.
+- **[53]** `.httpBasic(AbstractHttpConfigurer::disable)`: HTTP Basic 인증을 끕니다. 켜면 `Authorization: Basic base64(아이디:비밀번호)` 헤더로 로그인하고, 인증이 없을 때 브라우저가 아이디·비밀번호 팝업 창을 띄웁니다. 우리 서버는 `Authorization: Bearer …`만 받습니다. 폼 로그인처럼 원래 켜져 있지 않았으므로 동작은 같습니다. 그래서 변경 전후 모두 `Basic` 헤더를 보내면 `CustomAuthenticationFilter`가 `401-2`("Bearer 형식이 아닙니다")로 막습니다.
+- **[54]** `.sessionManagement(AbstractHttpConfigurer::disable)`: 세션 관리 설정(로그인할 때 세션 아이디를 바꾸는 세션 고정 보호, 동시 로그인 수 제한, 세션 만료 처리 등)을 끕니다. 우리 인증은 요청마다 쿠키나 헤더로 새로 하고 세션에 로그인 상태를 저장하지 않으므로 이 기능들을 쓸 일이 없습니다. 로그인 응답에도 변경 전후 모두 `JSESSIONID` 쿠키는 없고 `apiKey`·`accessToken`만 내려옵니다.
+- 위치: `.csrf(...)`와 같은 "끄는 설정" 묶음으로 보이도록 [50] 바로 아래에 두었습니다. `HttpSecurity` 설정은 순서와 관계없이 `http.build()`([90]) 때 한꺼번에 적용되므로, 어디에 두어도 결과는 같습니다.
+- 4줄이 들어가서 아래가 모두 4줄씩 내려갔고 내용은 그대로입니다(`addFilterBefore`: 전 [51] → 후 [55], `return http.build();`: 전 [86] → 후 [90]). 파일은 88줄에서 92줄이 되었습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). 테스트 코드는 바꾸지 않았습니다.
+
+- 테스트는 모두 `/api/**` 주소를 부르고, 그 주소의 인증·인가는 `CustomAuthenticationFilter`와 `authorizeHttpRequests`가 맡습니다. 꺼진 네 기능은 여기에 끼어들지 않으므로 응답이 바뀌지 않고, 그래서 "구현 전에 실패하는" 테스트도 없습니다. 기존 401-1·401-2·401-3·403-1과 로그인·로그아웃 테스트가 그대로 통과하는 것으로 이를 확인했습니다.
+
+**실제 서버에서 확인한 것** (007 코드 서버와 008 코드 서버에 같은 요청)
+
+| 요청 | 007 | 008 |
+|---|---|---|
+| `GET /logout` | 302, `Location: /login?logout` | 404 |
+| `POST /logout` | 302, `Location: /login?logout` | 404 |
+| `GET /login` | 404 | 404 |
+| `GET /api/v1/members/me` + `Authorization: Basic …`(user1:1234) | 401, `401-2` | 401, `401-2` |
+| `POST /api/v1/members/login` (user1) | 200, `apiKey`·`accessToken` 쿠키 (`JSESSIONID` 없음) | 200, 같음 |
+
+- 008 서버에서는 커밋 006에서 확인한 응답도 다시 불러 봤고 모두 같았습니다. `GET /api/v1/members/me`는 인증 정보 없이 401 `401-1`, user1 로그인으로 200 user1(id 3), `GET /api/v1/adm/members`는 user1 로그인으로 403 `403-1`입니다.
+- 바뀐 것은 시큐리티가 기본으로 처리하던 `/logout` 하나뿐입니다. 나머지 네 줄 중 셋(`formLogin`·`httpBasic`·`sessionManagement`)은 이 앱에서 원래 쓰이지 않던 기능을 "쓰지 않는다"고 적어 둔 것이라 응답이 같습니다.
+
+**결과 화면**: API 응답이 바뀌지 않아 diff를 캡처했습니다.
+
+![커밋 008 변경점](docs/images/008-diff.png)
+
+### 확인 질문과 답
+
+- Q. 원래 켜져 있지 않은 기능을 왜 굳이 끄나요?
+  - A. 켜져 있는지 아닌지가 설정 파일에 보이지 않기 때문입니다. 스프링 부트·시큐리티 버전마다 기본값이 조금씩 다르고, 실제로 이 커밋 전에는 `logout`이 켜져 있어서 `/logout`이 302를 돌려주고 있었습니다. 네 기능을 모두 적어서 끄면 기본값을 몰라도 `SecurityConfig`만 보고 이 서버가 무엇을 쓰지 않는지 알 수 있습니다.
+- Q. `logout`을 끄면 우리 로그아웃 API(`DELETE /api/v1/members/logout`)도 안 되나요?
+  - A. 됩니다. 꺼진 것은 시큐리티가 필터에서 `/logout` 주소를 가로채는 기능이고, 우리 로그아웃은 컨트롤러 메서드가 쿠키를 지우는 일반 API입니다. 로그아웃 테스트가 그대로 통과합니다.
+- Q. `sessionManagement`를 끄면 서버가 세션을 전혀 만들지 않게 되나요?
+  - A. 아닙니다. 끈 것은 세션 고정 보호·동시 세션 제한 같은 **세션 관리 기능**입니다. 세션을 아예 쓰지 않게 하려면 반대로 `sessionManagement`를 켜 둔 채 정책을 `SessionCreationPolicy.STATELESS`로 정하는 방법이 따로 있습니다. 이 앱은 인증 정보를 세션에 저장하지 않아서, 지금도 로그인 응답에 `JSESSIONID`가 생기지 않습니다.
+- Q. `/login`, `/logout`은 `anyRequest().permitAll()`인데 왜 404인가요?
+  - A. `permitAll()`은 "인증 없이 지나가도 된다"는 뜻일 뿐, 그 주소를 처리할 컨트롤러가 있다는 뜻이 아닙니다. 시큐리티를 통과한 뒤 맞는 컨트롤러도 정적 파일도 없으니 스프링 MVC가 404를 돌려줍니다. 변경 전 `/logout`이 302였던 것은 컨트롤러까지 가기 전에 시큐리티의 로그아웃 필터가 먼저 응답했기 때문입니다.
