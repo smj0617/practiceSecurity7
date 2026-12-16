@@ -704,3 +704,385 @@
 **IntelliJ에서 열 파일**
 
 - `src/main/java/com/back/global/security/SecurityConfig.java`
+
+## 커밋 005: JSON 만들기를 `Ut.json.toString`으로 모은다 (126강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | `ObjectMapper` import 추가. 중첩 클래스 `Ut.json`(정적 `ObjectMapper` 하나 + `toString(Object)`, `toString(Object, String)`) 추가 |
+| `src/main/java/com/back/global/security/CustomAuthenticationFilter.java` | `Ut` import 추가, `ObjectMapper` import·필드 삭제. 오류 응답을 `Ut.json.toString(rsData)`로 만듦 |
+| `src/main/java/com/back/global/security/SecurityConfig.java` | `Ut` import 추가, `ObjectMapper` import·필드 삭제. 401-1·403-1 응답을 `Ut.json.toString(new RsData<Void>(...))`로 만듦 |
+
+테스트는 바뀌지 않았습니다. API 응답도 커밋 004와 글자 하나 다르지 않습니다(아래 "실제 서버에서 확인한 것").
+
+### 왜 바꾸나 (126강)
+
+- 커밋 003·004에서 오류 응답 JSON을 잭슨이 만들게 했는데, 그러려고 **JSON이 필요한 클래스마다 `ObjectMapper`를 필드로 주입**받았습니다. `CustomAuthenticationFilter`와 `SecurityConfig` 두 곳입니다.
+- 이 방식의 불편한 점
+  1. **JSON 한 줄이 필요할 때마다 그 클래스가 빈이어야 하고, 필드·import를 늘려야 합니다.** 정적 메서드, 엔티티, DTO, 테스트 도우미처럼 주입을 받을 수 없는 곳에서는 쓸 수도 없습니다.
+  2. **`writeValueAsString`을 부르는 코드가 흩어집니다.** 실패했을 때 어떻게 할지(예외를 던질지, 기본값을 줄지)를 정하는 곳이 호출하는 곳마다 따로 생깁니다.
+- 그래서 이 프로젝트에 이미 있는 유틸리티 클래스 `Ut`에 `jwt`와 나란히 `json`을 두고, "객체 → JSON 문자열"을 **어디서나 `Ut.json.toString(객체)` 한 줄로** 부르게 했습니다. `Ut.jwt.toString(...)`이 "값 → JWT 문자열"인 것과 이름 규칙도 같습니다.
+- 이 커밋으로 `CustomAuthenticationFilter`와 `SecurityConfig`는 잭슨을 직접 알 필요가 없어졌습니다. 잭슨 타입을 import하는 곳은 `Ut.java` 하나뿐입니다.
+
+**커밋 003에서 "주입받는 게 낫다"고 했는데 왜 `new ObjectMapper()`인가**
+
+- 커밋 003의 확인 질문에서 "`new ObjectMapper()`로 만들면 스프링이 설정한 매퍼와 규칙이 달라질 수 있다"고 적었습니다. 이 커밋의 `Ut.json`은 바로 그 `new ObjectMapper()`를 씁니다. 정적 유틸리티 클래스는 스프링 빈이 아니라서 생성자 주입을 받을 수 없기 때문입니다.
+- 지금 당장은 차이가 없습니다. 이 프로젝트는 잭슨 설정(`spring.jackson.*`, 커스텀 모듈)을 따로 두지 않았고, 오류 응답의 `RsData`는 문자열과 `null`만 담습니다. 그래서 스프링의 매퍼로 만들든 새 매퍼로 만들든 같은 JSON이 나옵니다(아래 표에서 004와 같은 응답 확인).
+- 다만 날짜(`LocalDateTime`) 같은 값을 `Ut.json`으로 바꿀 일이 생기면 규칙이 갈라질 수 있습니다. 다음 강의(127강)에서 `Ut.json`이 스프링의 매퍼를 꺼내 쓰도록 바꿉니다. 이 커밋은 "호출하는 곳을 한 줄로 모으기"까지이고, "어떤 매퍼를 쓰느냐"는 `Ut.java` 한 곳만 고치면 되도록 만들어 둔 것입니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 005 커밋 시점의 파일 기준입니다.
+
+**`Ut.java`**: import
+
+- 왜 추가했나: 아래 `json` 클래스가 `ObjectMapper` 필드를 갖기 때문입니다.
+
+전 (004):
+
+```java
+ 3  import io.jsonwebtoken.Claims;
+ 4  import io.jsonwebtoken.ClaimsBuilder;
+ 5  import io.jsonwebtoken.Jwts;
+ 6  import io.jsonwebtoken.security.Keys;
+ 7
+ 8  import javax.crypto.SecretKey;
+```
+
+후 (005):
+
+```java
+ 3  import io.jsonwebtoken.Claims;
+ 4  import io.jsonwebtoken.ClaimsBuilder;
+ 5  import io.jsonwebtoken.Jwts;
+ 6  import io.jsonwebtoken.security.Keys;
+ 7  import tools.jackson.databind.ObjectMapper;
+ 8
+ 9  import javax.crypto.SecretKey;
+```
+
+- **[7]** `import tools.jackson.databind.ObjectMapper;`: 커밋 003·004와 같은 Jackson 3 패키지입니다. Spring Boot 4가 가져오는 잭슨이 Jackson 3이라서, 의존성을 따로 추가하지 않아도 이 타입이 있습니다. Jackson 2의 `com.fasterxml.jackson.databind.ObjectMapper`를 쓰면 스프링이 쓰는 잭슨과 버전이 갈라집니다.
+  - `io…` 다음, `javax…` 앞에 들어간 이유: 일반 import(`io`, `tools`)를 먼저 알파벳 순으로 두고, `javax`·`java` 묶음을 빈 줄 뒤에 두는 IntelliJ 기본 정렬을 따랐습니다.
+- 이 한 줄 때문에 아래 줄이 모두 1줄씩 내려갑니다(전 [14] `public class Ut {` → 후 [15], `jwt` 클래스 끝 전 [70] → 후 [71]).
+
+**`Ut.java`**: `json` 클래스 추가
+
+- 왜 추가했나: 위 "왜 바꾸나"의 두 불편(주입이 필요함, 호출 코드가 흩어짐)을 없애려고, JSON 만들기를 정적 메서드 하나로 모았습니다.
+
+전 (004):
+
+```java
+66              } catch (Exception e) {
+67                  return null;
+68              }
+69          }
+70      }
+71  }
+```
+
+후 (005):
+
+```java
+67              } catch (Exception e) {
+68                  return null;
+69              }
+70          }
+71      }
+72
+73      public static class json {
+74          private static final ObjectMapper objectMapper = new ObjectMapper();
+75
+76          public static String toString(Object object) {
+77              return toString(object, null);
+78          }
+79
+80          public static String toString(Object object, String defaultValue) {
+81              try {
+82                  return objectMapper.writeValueAsString(object);
+83              } catch (Exception e) {
+84                  return defaultValue;
+85              }
+86          }
+87      }
+88  }
+```
+
+- **[71]** `jwt` 클래스의 닫는 괄호입니다(1줄 내려감). **[72]** 빈 줄로 `jwt`와 `json`을 나눕니다.
+- **[73]** `public static class json`
+  - `static` 중첩 클래스라서 `Ut` 객체 없이 `Ut.json.toString(...)`으로 부릅니다. `jwt`와 같은 모양입니다.
+  - 이름이 소문자 `json`인 이유: 클래스 이름 관례(대문자 시작)를 일부러 어기고, 부르는 쪽에서 `Ut.json.toString`이 "Ut의 json 기능"처럼 읽히게 한 것입니다. 바로 위 `jwt`도 같은 이유로 소문자입니다.
+  - 새 파일(`JsonUtil` 등)로 따로 만들지 않은 이유: JWT와 JSON 모두 "값을 문자열로 바꾸는 작은 도구"라서 한 곳(`Ut`)에 모아 두면 찾기 쉽습니다.
+- **[74]** `private static final ObjectMapper objectMapper = new ObjectMapper();`
+  - `static`: 정적 메서드에서 쓰려면 필드도 정적이어야 합니다. 클래스가 처음 쓰일 때 한 번만 만들어집니다.
+  - `final`: 한 번 만든 매퍼를 바꿔 끼우지 않습니다. `ObjectMapper`는 설정을 마친 뒤에는 여러 스레드가 동시에 써도 안전하므로, 요청마다 새로 만들지 않고 하나를 같이 씁니다. 만드는 비용이 커서 매번 `new`하면 느려집니다.
+  - `private`: 바깥에서 이 매퍼를 직접 꺼내 설정을 바꾸지 못하게 합니다. 바깥은 `toString`만 씁니다.
+  - 스프링 빈 매퍼를 주입받지 않은 이유: 위 "왜 `new ObjectMapper()`인가"에 적었습니다(127강에서 바뀜).
+- **[76~78]** `toString(Object object)`
+  - 가장 흔한 쓰임("그냥 JSON으로 바꿔 줘")을 위한 짧은 형태입니다. 실패하면 `null`을 돌려주도록 아래 두 인자 메서드에 `null`을 넘깁니다.
+  - 메서드를 두 개로 나눈 이유: 기본값이 필요 없는 곳(필터·시큐리티 설정)에서는 인자를 하나만 쓰고, 필요한 곳에서만 두 번째 인자를 쓰게 하려는 것입니다. 자바에는 기본 인자가 없어서 오버로딩으로 만듭니다.
+- **[80~86]** `toString(Object object, String defaultValue)`
+  - **[82]** `objectMapper.writeValueAsString(object)`: 커밋 003·004에서 필터·시큐리티 설정이 직접 부르던 그 메서드입니다. 이제 프로젝트에서 이 메서드를 부르는 곳은 여기 하나입니다.
+  - **[83~85]** `catch (Exception e) { return defaultValue; }`: 직렬화에 실패하면 예외를 밖으로 던지지 않고 기본값을 돌려줍니다.
+    - 왜 예외 대신 기본값인가: 이 메서드는 주로 "응답 본문을 쓰는 중"에 불립니다. 오류 응답을 만들다가 또 예외가 나면 처리할 곳이 없습니다. 부르는 쪽이 실패를 직접 다루고 싶으면 두 번째 인자로 대체 문자열을 줄 수 있습니다.
+    - `Exception`으로 넓게 잡는 이유: Jackson 3의 예외(`JacksonException`)는 `RuntimeException` 계열이라 컴파일러가 잡으라고 강요하지 않습니다. 그래서 일부러 잡아야 하고, 어떤 이유로 실패하든 같은 처리를 하려고 가장 넓은 타입을 썼습니다. 바로 위 `jwt.isValid`·`jwt.payload`가 실패 시 `false`·`null`을 돌려주는 것과 같은 방식입니다.
+- **[88]** `Ut` 클래스의 닫는 괄호입니다. 파일이 71줄에서 88줄이 되었습니다(import 1줄 + 빈 줄 1줄 + `json` 클래스 15줄).
+
+**`CustomAuthenticationFilter.java`**: import
+
+- 왜 바꿨나: 필터가 더는 `ObjectMapper`를 직접 쓰지 않고 `Ut.json`을 쓰기 때문입니다.
+
+전 (004):
+
+```java
+ 7  import com.back.global.rsData.RsData;
+ 8  import jakarta.servlet.FilterChain;
+ ...
+19  import org.springframework.stereotype.Component;
+20  import org.springframework.web.filter.OncePerRequestFilter;
+21  import tools.jackson.databind.ObjectMapper;
+22
+23  import java.io.IOException;
+```
+
+후 (005):
+
+```java
+ 7  import com.back.global.rsData.RsData;
+ 8  import com.back.standard.util.Ut;
+ 9  import jakarta.servlet.FilterChain;
+ ...
+20  import org.springframework.stereotype.Component;
+21  import org.springframework.web.filter.OncePerRequestFilter;
+22
+23  import java.io.IOException;
+```
+
+- **[8]** `import com.back.standard.util.Ut;` 추가: 아래 [45]에서 `Ut.json.toString`을 부르기 위해서입니다. `com.back.global…` 다음, `jakarta…` 앞이 알파벳 순서 자리입니다. 이 줄 때문에 [9~21]이 1줄씩 내려갑니다.
+- 전 **[21]** `import tools.jackson.databind.ObjectMapper;` 삭제: 아래 필드를 지우면서 이 파일에서 `ObjectMapper`를 쓰는 곳이 없어졌습니다. 쓰지 않는 import를 남기면 IntelliJ가 회색으로 경고하고, 읽는 사람이 "잭슨을 직접 쓰나?" 하고 오해합니다.
+- 한 줄 추가, 한 줄 삭제라서 [23] `import java.io.IOException;`부터는 줄 번호가 004와 같습니다.
+
+**`CustomAuthenticationFilter.java`**: `objectMapper` 필드 삭제
+
+- 왜 지웠나: 커밋 003에서 오류 응답을 만들려고 주입받았던 필드입니다. 그 역할을 이제 `Ut.json`이 하므로 필요 없습니다.
+
+전 (004):
+
+```java
+28  @Component
+29  @RequiredArgsConstructor
+30  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+31      private final MemberService memberService;
+32      private final Rq rq;
+33      private final ObjectMapper objectMapper;
+34
+```
+
+후 (005):
+
+```java
+28  @Component
+29  @RequiredArgsConstructor
+30  public class CustomAuthenticationFilter extends OncePerRequestFilter {
+31      private final MemberService memberService;
+32      private final Rq rq;
+33
+```
+
+- 전 **[33]** `private final ObjectMapper objectMapper;` 삭제
+  - `@RequiredArgsConstructor`가 만드는 생성자에서 `ObjectMapper` 인자도 함께 빠집니다. 필터가 스프링에게 받아야 하는 의존성이 `MemberService`, `Rq` 둘로 줄었습니다.
+  - 이 한 줄 때문에 아래 줄이 모두 1줄씩 올라갑니다(전 [35] `doFilterInternal` → 후 [34]).
+
+**`CustomAuthenticationFilter.java`**: 오류 응답 본문 만들기
+
+- 왜 바꿨나: 같은 일을 `Ut.json.toString`으로 합니다. 응답 내용은 그대로입니다.
+
+전 (004):
+
+```java
+41          } catch (ServiceException e) {
+42              RsData<Void> rsData = e.getRsData();
+43              response.setContentType("application/json;charset=UTF-8");
+44              response.setStatus(rsData.statusCode());
+45              response.getWriter().write(
+46                      objectMapper.writeValueAsString(rsData)
+47              );
+48          }
+```
+
+후 (005):
+
+```java
+40          } catch (ServiceException e) {
+41              RsData<Void> rsData = e.getRsData();
+42              response.setContentType("application/json;charset=UTF-8");
+43              response.setStatus(rsData.statusCode());
+44              response.getWriter().write(
+45                      Ut.json.toString(rsData)
+46              );
+47          }
+```
+
+- **[45]** `objectMapper.writeValueAsString(rsData)` → `Ut.json.toString(rsData)`
+  - 넘기는 값(`rsData`)과 나오는 JSON은 같습니다. 바뀐 것은 "누가 `writeValueAsString`을 부르느냐"뿐입니다.
+  - 인자 하나짜리를 쓴 이유: `RsData`는 문자열·`null`만 담은 레코드라 직렬화가 실패할 일이 사실상 없습니다. 기본값을 따로 줄 필요가 없습니다.
+- [40~44], [46~47]은 내용이 그대로이고 줄 번호만 1줄씩 올라갔습니다. 파일이 145줄에서 144줄이 되었습니다(import +1, -1, 필드 -1).
+
+**`SecurityConfig.java`**: import
+
+- 왜 바꿨나: 필터와 같은 이유입니다. `ObjectMapper` 대신 `Ut`를 씁니다.
+
+전 (004):
+
+```java
+ 3  import com.back.global.rsData.RsData;
+ 4  import lombok.RequiredArgsConstructor;
+ ...
+12  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+13  import tools.jackson.databind.ObjectMapper;
+14
+15  @Configuration
+```
+
+후 (005):
+
+```java
+ 3  import com.back.global.rsData.RsData;
+ 4  import com.back.standard.util.Ut;
+ 5  import lombok.RequiredArgsConstructor;
+ ...
+13  import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+14
+15  @Configuration
+```
+
+- **[4]** `import com.back.standard.util.Ut;` 추가: 아래 [60], [75]에서 쓰기 위해서입니다. `com.back.global…` 다음, `lombok…` 앞이 알파벳 순서 자리입니다. 이 줄 때문에 [5~13]이 1줄씩 내려갑니다.
+- 전 **[13]** `import tools.jackson.databind.ObjectMapper;` 삭제: 커밋 004에서 넣은 import입니다. 아래 필드를 지우면서 쓰는 곳이 없어졌습니다.
+- `RsData` import([3])는 그대로 둡니다. 응답 본문을 여전히 `new RsData<Void>(...)`로 만들기 때문입니다.
+- 한 줄 추가, 한 줄 삭제라서 [15] `@Configuration`은 004와 같은 줄입니다.
+
+**`SecurityConfig.java`**: `objectMapper` 필드 삭제
+
+- 왜 지웠나: 커밋 004에서 401-1·403-1 응답을 만들려고 주입받았던 필드입니다. 이제 `Ut.json`이 대신합니다.
+
+전 (004):
+
+```java
+15  @Configuration
+16  @RequiredArgsConstructor
+17  public class SecurityConfig {
+18      private final CustomAuthenticationFilter customAuthenticationFilter;
+19      private final ObjectMapper objectMapper;
+20
+21      @Bean
+```
+
+후 (005):
+
+```java
+15  @Configuration
+16  @RequiredArgsConstructor
+17  public class SecurityConfig {
+18      private final CustomAuthenticationFilter customAuthenticationFilter;
+19
+20      @Bean
+```
+
+- 전 **[19]** `private final ObjectMapper objectMapper;` 삭제: `@RequiredArgsConstructor` 생성자의 인자도 `customAuthenticationFilter` 하나로 줄어듭니다.
+  - `@RequiredArgsConstructor`는 지우지 않습니다. `customAuthenticationFilter`를 주입받는 데 여전히 필요합니다.
+- 이 한 줄 때문에 아래 줄이 모두 1줄씩 올라갑니다(전 [21] `@Bean` → 후 [20]).
+
+**`SecurityConfig.java`**: 401-1·403-1 응답 본문 만들기
+
+- 왜 바꿨나: 필터와 같습니다. `new RsData<Void>(...)`를 넘기는 부분은 그대로이고, 그것을 JSON으로 바꾸는 호출만 `Ut.json.toString`으로 바꿨습니다.
+
+전 (004):
+
+```java
+59                                              response.setStatus(401);
+60                                              response.getWriter().write(
+61                                                      objectMapper.writeValueAsString(
+62                                                              new RsData<Void>(
+63                                                                      "401-1",
+64                                                                      "로그인 후 이용해주세요."
+65                                                              )
+66                                                      )
+67                                              );
+ ...
+74                                              response.setStatus(403);
+75                                              response.getWriter().write(
+76                                                      objectMapper.writeValueAsString(
+77                                                              new RsData<Void>(
+78                                                                      "403-1",
+79                                                                      "권한이 없습니다."
+80                                                              )
+81                                                      )
+82                                              );
+```
+
+후 (005):
+
+```java
+58                                              response.setStatus(401);
+59                                              response.getWriter().write(
+60                                                      Ut.json.toString(
+61                                                              new RsData<Void>(
+62                                                                      "401-1",
+63                                                                      "로그인 후 이용해주세요."
+64                                                              )
+65                                                      )
+66                                              );
+ ...
+73                                              response.setStatus(403);
+74                                              response.getWriter().write(
+75                                                      Ut.json.toString(
+76                                                              new RsData<Void>(
+77                                                                      "403-1",
+78                                                                      "권한이 없습니다."
+79                                                              )
+80                                                      )
+81                                              );
+```
+
+- **[60]** `objectMapper.writeValueAsString(` → `Ut.json.toString(`: `authenticationEntryPoint`(401-1)의 본문입니다.
+- **[75]** `objectMapper.writeValueAsString(` → `Ut.json.toString(`: `accessDeniedHandler`(403-1)의 본문입니다.
+- 괄호를 여는 위치와 안쪽 `new RsData<Void>(...)` 줄은 그대로라서, 바뀐 줄은 각각 한 줄씩입니다. 나머지 줄은 내용이 같고 번호만 1줄씩 올라갔습니다.
+- 파일 끝은 전 [89] `}` → 후 [88] `}`로, 89줄이 88줄이 되었습니다(import +1, -1, 필드 -1).
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). 테스트 코드는 바꾸지 않았습니다.
+
+- 401-1·401-2·403-1을 확인하는 기존 테스트(커밋 003의 `t8`, 커밋 004에 적은 401-1·403-1 테스트들)가 그대로 통과합니다. 응답 모양을 지키는 안전망이고, 이 커밋은 응답을 바꾸지 않으므로 "구현 전에 실패하는" 테스트는 없습니다.
+
+**실제 서버에서 확인한 것** (005 코드 서버)
+
+| 요청 | 결과 |
+|---|---|
+| `GET /api/v1/members/me` (인증 정보 없음) | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}` |
+| `GET /api/v1/members/me` + `Authorization: key` | 401, `{"resultCode":"401-2","msg":"Authorization 헤더가 Bearer 형식이 아닙니다.","data":null}` |
+| `GET /api/v1/members/me` + `Bearer wrong-api-key` | 401, `{"resultCode":"401-3","msg":"API 키가 유효하지 않습니다.","data":null}` |
+| `GET /api/v1/adm/members` + user1 로그인 | 403, `{"resultCode":"403-1","msg":"권한이 없습니다.","data":null}` |
+| `GET /api/v1/members/me` + user1 로그인 | 200, user1(id 3) |
+
+- 넷 다 커밋 003·004에서 확인한 응답과 같습니다. `new ObjectMapper()`로 만든 매퍼도 `"data": null`을 쓰고, `@JsonIgnore`가 붙은 `statusCode`는 빼는 것을 확인했습니다.
+
+**결과 화면**: API 응답이 바뀌지 않아 diff를 캡처했습니다.
+
+![커밋 005 변경점](docs/images/005-diff.png)
+
+### 확인 질문과 답
+
+- Q. 커밋 003·004에서는 주입받은 매퍼를 썼는데, 이제 `new ObjectMapper()`면 퇴보 아닌가요?
+  - A. 지금은 결과가 같습니다. 이 프로젝트에 잭슨 설정이 따로 없어서 스프링의 매퍼와 새 매퍼가 같은 JSON을 만듭니다(위 표). 대신 JSON 만들기가 `Ut.json` 한 곳으로 모였으므로, 스프링의 매퍼를 쓰도록 바꿀 때 `Ut.java`만 고치면 됩니다. 127강에서 그렇게 합니다.
+- Q. `ObjectMapper`를 `static` 필드 하나로 여러 요청이 같이 써도 되나요?
+  - A. 됩니다. `ObjectMapper`는 설정을 마친 뒤에는 스레드 안전합니다. 오히려 요청마다 새로 만들면 내부 캐시를 매번 다시 채우느라 느려집니다. 스프링의 매퍼 빈도 앱 전체에 하나뿐입니다.
+- Q. `toString`이 실패하면 `null`을 돌려주는데, 그럼 응답 본문에 `null`이 쓰이나요?
+  - A. 아닙니다. `PrintWriter.write(String)`에 `null`을 넘기면 `NullPointerException`이 납니다(`print(null)`과 달리 `"null"`을 쓰지 않습니다). 다만 `RsData`는 문자열과 `null`만 담은 레코드라 직렬화가 실패할 일이 사실상 없습니다. 실패가 걱정되는 값이라면 `Ut.json.toString(객체, "{}")`처럼 두 번째 인자로 대체 문자열을 줄 수 있습니다.
+- Q. `Object.toString()`과 이름이 같은데 헷갈리지 않나요?
+  - A. `Ut.json.toString(x)`는 정적 메서드이고 인자를 받으므로 `x.toString()`과는 다른 메서드입니다. "x를 JSON 문자열로"라는 뜻으로 `Ut.jwt.toString(...)`(값을 JWT 문자열로)과 이름을 맞춘 것입니다.
+
+**IntelliJ에서 열 파일**
+
+- `src/main/java/com/back/standard/util/Ut.java`
+- `src/main/java/com/back/global/security/CustomAuthenticationFilter.java`
+- `src/main/java/com/back/global/security/SecurityConfig.java`
