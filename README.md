@@ -1086,3 +1086,189 @@
 - `src/main/java/com/back/standard/util/Ut.java`
 - `src/main/java/com/back/global/security/CustomAuthenticationFilter.java`
 - `src/main/java/com/back/global/security/SecurityConfig.java`
+
+## 커밋 006: `Ut.json`이 스프링이 만든 `ObjectMapper`를 쓴다 (127강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/app/AppConfig.java` | `Ut`·`PostConstruct`·`Getter`·`ObjectMapper` import 추가. 정적 필드 `objectMapper`(+ `@Getter`), 이것을 채우는 `@Autowired` 세터, `Ut.json.objectMapper`에 넘겨 주는 `@PostConstruct` 메서드 추가 |
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.json`의 매퍼 필드를 `private static final … = new ObjectMapper()`에서 `public static ObjectMapper objectMapper;`(값 없음)로 바꿈 |
+
+테스트는 바뀌지 않았습니다. API 응답도 커밋 005와 같습니다(아래 "실제 서버에서 확인한 것").
+
+### 왜 바꾸나 (127강)
+
+- 커밋 005의 `Ut.json`은 `new ObjectMapper()`로 **자기 매퍼를 따로** 만들었습니다. 스프링 부트도 앱이 뜰 때 `ObjectMapper` 빈을 하나 만듭니다. 컨트롤러가 돌려준 객체를 응답 JSON으로 바꿀 때 쓰는 매퍼가 바로 이 빈입니다.
+- 매퍼가 둘이면 **같은 객체가 어디서 JSON이 되느냐에 따라 모양이 달라질 수 있습니다.** 스프링 부트는 빈 매퍼에 `spring.jackson.*` 설정, 등록된 잭슨 모듈, 날짜 형식 같은 규칙을 입혀 둡니다. `new ObjectMapper()`는 그런 설정을 하나도 모릅니다. 지금은 `RsData`가 문자열과 `null`만 담아서 차이가 없지만, 나중에 설정을 하나 넣으면 컨트롤러 응답에는 적용되고 필터·시큐리티의 오류 응답에는 적용되지 않는 일이 생깁니다.
+- 그래서 `Ut.json`도 **스프링의 매퍼 빈을 쓰게** 했습니다. 커밋 005에서 JSON 만들기를 `Ut.json` 한 곳으로 모아 둔 덕분에, 부르는 쪽(`CustomAuthenticationFilter`, `SecurityConfig`)은 한 줄도 고치지 않았습니다.
+
+**문제: 정적 유틸리티는 주입을 받을 수 없다**
+
+- `Ut`는 스프링 빈이 아닙니다. 그래서 생성자 주입도, `@Autowired` 필드 주입도 받을 수 없습니다. 스프링이 만든 객체를 누군가 **바깥에서 넣어 줘야** 합니다.
+- 이 프로젝트에는 이미 같은 일을 하는 곳이 있습니다. `AppConfig`가 `@Autowired` 세터로 `Environment`를 받아 정적 필드에 넣고, `AppConfig.isDev()` 같은 정적 메서드로 어디서나 쓰게 합니다([16~21]). 매퍼도 같은 방식으로 `AppConfig`가 받아 둡니다.
+
+**강의의 두 단계를 한 커밋으로 합쳤습니다**
+
+- 강의는 두 번에 나눠 고칩니다. 첫 번째(참고 커밋 127)는 `Ut.json`이 쓸 때마다 `AppConfig.getObjectMapper()`를 **꺼내 가게** 했고, 두 번째(127-2)는 `AppConfig`가 앱이 뜰 때 `Ut.json.objectMapper`에 **넣어 주게** 바꿨습니다.
+- 두 번째가 첫 번째를 고친 이유: 첫 방식에서는 `com.back.standard.util.Ut`(어느 프로젝트에 가져가도 되는 범용 도구)가 `com.back.global.app.AppConfig`(이 앱의 설정)를 import합니다. 범용 도구가 특정 앱을 알게 되는 방향이라, `Ut`만 떼어 쓰거나 테스트하기 어려워집니다. 넣어 주는 방식으로 바꾸면 **`AppConfig`가 `Ut`를 알고, `Ut`는 `AppConfig`를 모릅니다.** 의존 방향이 "앱 → 도구" 한쪽으로만 흐릅니다.
+- 두 번째 변경은 첫 번째 변경을 되돌리는 줄이 대부분이라(`Ut`의 `AppConfig` import 추가 → 삭제, `AppConfig.getObjectMapper()` 호출 → 다시 `objectMapper`), 따로 커밋하면 중간 상태를 설명하고 곧바로 지우게 됩니다. 그래서 최종 모양만 한 커밋으로 남겼습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 006 커밋 시점의 파일 기준입니다.
+
+**`AppConfig.java`**: import
+
+- 왜 추가했나: 아래에 새로 쓰는 `Ut`, `@PostConstruct`, `@Getter`, `ObjectMapper` 네 가지 때문입니다.
+
+전 (005):
+
+```java
+ 1  package com.back.global.app;
+ 2
+ 3  import org.springframework.beans.factory.annotation.Autowired;
+ 4  import org.springframework.context.annotation.Bean;
+ 5  import org.springframework.context.annotation.Configuration;
+ 6  import org.springframework.core.env.Environment;
+ 7  import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+ 8  import org.springframework.security.crypto.password.PasswordEncoder;
+ 9
+10  @Configuration
+```
+
+후 (006):
+
+```java
+ 1  package com.back.global.app;
+ 2
+ 3  import com.back.standard.util.Ut;
+ 4  import jakarta.annotation.PostConstruct;
+ 5  import lombok.Getter;
+ 6  import org.springframework.beans.factory.annotation.Autowired;
+ 7  import org.springframework.context.annotation.Bean;
+ 8  import org.springframework.context.annotation.Configuration;
+ 9  import org.springframework.core.env.Environment;
+10  import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+11  import org.springframework.security.crypto.password.PasswordEncoder;
+12  import tools.jackson.databind.ObjectMapper;
+13
+14  @Configuration
+```
+
+- **[3]** `import com.back.standard.util.Ut;`: [54]에서 `Ut.json.objectMapper`에 값을 넣기 위해서입니다. 위 "두 단계" 설명처럼, 의존은 `AppConfig → Ut` 방향으로만 생깁니다.
+- **[4]** `import jakarta.annotation.PostConstruct;`: [52]의 어노테이션입니다. 스프링 6부터는 `javax.annotation`이 아니라 `jakarta.annotation` 패키지입니다. 별도 의존성 없이 스프링 부트가 가져옵니다.
+- **[5]** `import lombok.Getter;`: [44]에서 정적 필드의 getter를 만들기 위해서입니다. 이 프로젝트는 이미 롬복을 쓰고 있습니다(`@RequiredArgsConstructor` 등).
+- **[12]** `import tools.jackson.databind.ObjectMapper;`: [45]의 필드 타입입니다. 커밋 003~005와 같은 Jackson 3 패키지입니다. Spring Boot 4가 만드는 매퍼 빈이 Jackson 3 타입이라서, Jackson 2의 `com.fasterxml…ObjectMapper`로 받으면 맞는 빈이 없어 앱이 뜨지 않습니다.
+- 정렬: `com` → `jakarta` → `lombok` → `org` → `tools` 알파벳 순(IntelliJ 기본)입니다. 위에 3줄이 들어가서 [3~8]의 스프링 import가 [6~11]로 3줄씩 내려가고, [12]가 1줄 더 들어가서 `@Configuration`은 전 [10] → 후 [14]로 4줄 내려갑니다. 그 아래 `environment` 필드, `isDev()`~`passwordEncoder()`도 모두 4줄씩 내려갔고 내용은 그대로입니다(`passwordEncoder()`의 닫는 괄호: 전 [38] → 후 [42]).
+
+**`AppConfig.java`**: 매퍼를 받아 두고 `Ut.json`에 넘겨 주기
+
+- 왜 추가했나: `Ut`는 빈이 아니라 주입을 받지 못하므로, 빈인 `AppConfig`가 스프링의 매퍼를 대신 받아 `Ut.json`에 넣어 줍니다.
+
+전 (005):
+
+```java
+35      @Bean
+36      public PasswordEncoder passwordEncoder() {
+37          return new BCryptPasswordEncoder();
+38      }
+39  }
+```
+
+후 (006):
+
+```java
+39      @Bean
+40      public PasswordEncoder passwordEncoder() {
+41          return new BCryptPasswordEncoder();
+42      }
+43
+44      @Getter
+45      private static ObjectMapper objectMapper;
+46
+47      @Autowired
+48      public void setObjectMapper(ObjectMapper objectMapper) {
+49          AppConfig.objectMapper = objectMapper;
+50      }
+51
+52      @PostConstruct
+53      public void postConstruct() {
+54          Ut.json.objectMapper = objectMapper;
+55      }
+56  }
+```
+
+- **[44]** `@Getter`: 롬복이 정적 필드에 붙으면 `public static ObjectMapper getObjectMapper()`를 만들어 줍니다. 그래서 `Ut` 말고도 빈이 아닌 다른 곳에서 `AppConfig.getObjectMapper()`로 스프링의 매퍼를 꺼낼 수 있습니다(강의의 첫 단계에서 `Ut.json`이 이 메서드를 썼고, 두 번째 단계 뒤에도 남겨 둡니다).
+- **[45]** `private static ObjectMapper objectMapper;`
+  - `static`: 위 `environment`([16])와 같은 이유로, 정적 메서드(`getObjectMapper()`)에서 꺼내 쓰려면 필드도 정적이어야 합니다.
+  - `final`이 아닌 이유: 값이 선언할 때가 아니라 [49]의 세터에서 들어오기 때문입니다. 정적 `final` 필드는 클래스가 로드될 때 값을 가져야 해서 나중에 넣을 수 없습니다.
+  - `private`: 바깥에서 값을 바꾸지 못하게 하고, 읽기는 [44]의 getter로만 합니다.
+- **[47~50]** `@Autowired public void setObjectMapper(ObjectMapper objectMapper)`
+  - 스프링은 `AppConfig` 빈을 만든 뒤 `@Autowired`가 붙은 메서드를 불러, 인자 타입에 맞는 빈(스프링 부트가 만든 매퍼)을 넣어 줍니다. 이것을 정적 필드에 옮겨 담습니다.
+  - 정적 필드에 `@Autowired`를 바로 붙이지 않은 이유: 스프링은 정적 필드에는 주입하지 않습니다(경고만 남기고 건너뜁니다). 그래서 인스턴스 메서드로 받아 정적 필드에 대입합니다. 바로 위 `setEnvironment`([18~21])와 같은 모양입니다.
+  - **[49]** `AppConfig.objectMapper = objectMapper;`: 인자 이름과 필드 이름이 같아서, 정적 필드를 클래스 이름으로 가리켜 구분합니다. 정적 필드라 `this.objectMapper`는 쓰지 않습니다.
+- **[52~55]** `@PostConstruct public void postConstruct()`
+  - `@PostConstruct`가 붙은 메서드는 스프링이 그 빈의 주입을 **모두 마친 직후** 한 번 부릅니다. 그래서 [49]에서 매퍼가 들어온 뒤에 실행된다는 것이 보장됩니다.
+  - **[54]** `Ut.json.objectMapper = objectMapper;`: 받아 둔 스프링의 매퍼를 `Ut.json`에 넣어 줍니다. 이 줄이 실행된 뒤부터 `Ut.json.toString(...)`은 스프링의 매퍼로 JSON을 만듭니다.
+  - 세터 안에서 바로 넣지 않고 따로 둔 이유: 세터는 "`AppConfig`가 받는 일", `postConstruct`는 "받은 것으로 다른 곳을 준비하는 일"로 역할을 나눈 것입니다. 나중에 `Ut`의 다른 기능에 넘길 값이 늘어나도 초기화 코드를 이 메서드 한 곳에 모을 수 있습니다. 세터 안에 [54]를 같이 써도 동작은 같습니다.
+- 파일이 39줄에서 56줄이 되었습니다(import 4줄 + 빈 줄과 새 코드 13줄).
+
+**`Ut.java`**: 매퍼 필드
+
+- 왜 바꿨나: 이제 매퍼를 스스로 만들지 않고 `AppConfig`가 넣어 주는 것을 씁니다.
+
+전 (005):
+
+```java
+73      public static class json {
+74          private static final ObjectMapper objectMapper = new ObjectMapper();
+75
+```
+
+후 (006):
+
+```java
+73      public static class json {
+74          public static ObjectMapper objectMapper;
+75
+```
+
+- **[74]** `private static final ObjectMapper objectMapper = new ObjectMapper();` → `public static ObjectMapper objectMapper;`
+  - `= new ObjectMapper()` 삭제: 스프링 설정을 모르는 별도 매퍼를 더는 만들지 않습니다. 커밋 005의 "왜 `new ObjectMapper()`인가"에서 남겨 둔 숙제를 여기서 풉니다.
+  - `final` 삭제: 값을 바깥([54])에서 나중에 넣어야 하므로 `final`일 수 없습니다.
+  - `private` → `public`: 다른 패키지(`com.back.global.app`)의 `AppConfig`가 대입해야 해서 열었습니다. 세터 메서드를 따로 만들 수도 있지만, 강의는 필드 하나를 여는 쪽을 택했습니다. 대가로 아무 곳에서나 바꿔 끼울 수 있게 되었으므로, 이 필드에 대입하는 곳은 `AppConfig` 하나로 지킵니다.
+- `import tools.jackson.databind.ObjectMapper;`([7])는 필드 타입으로 계속 쓰므로 그대로 둡니다. [82] `objectMapper.writeValueAsString(object)`도 글자는 같지만, 이제 가리키는 매퍼가 스프링의 빈입니다.
+- 줄 수는 88줄 그대로이고, 다른 줄 번호도 바뀌지 않았습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (40개, 실패 0). 테스트 코드는 바꾸지 않았습니다.
+
+- 401-1·401-2·401-3·403-1을 확인하는 기존 테스트가 그대로 통과합니다. 테스트 클래스 6개가 모두 스프링 컨텍스트를 띄우므로(`@SpringBootTest`), `AppConfig.postConstruct()`가 실행된 뒤의 `Ut.json`(스프링의 매퍼)으로 오류 응답이 만들어진다는 것도 함께 확인됩니다. 응답을 바꾸지 않는 커밋이라 "구현 전에 실패하는" 테스트는 없습니다.
+
+**실제 서버에서 확인한 것** (006 코드 서버)
+
+| 요청 | 결과 |
+|---|---|
+| `GET /api/v1/members/me` (인증 정보 없음) | 401, `{"resultCode":"401-1","msg":"로그인 후 이용해주세요.","data":null}` |
+| `GET /api/v1/members/me` + `Authorization: key` | 401, `{"resultCode":"401-2","msg":"Authorization 헤더가 Bearer 형식이 아닙니다.","data":null}` |
+| `GET /api/v1/members/me` + `Bearer wrong-api-key` | 401, `{"resultCode":"401-3","msg":"API 키가 유효하지 않습니다.","data":null}` |
+| `GET /api/v1/adm/members` + user1 로그인 | 403, `{"resultCode":"403-1","msg":"권한이 없습니다.","data":null}` |
+| `GET /api/v1/members/me` + user1 로그인 | 200, user1(id 3) |
+
+- 다섯 응답 모두 커밋 005와 같습니다. 매퍼가 바뀌었는데도 `"data":null`이 그대로 쓰이고 `statusCode`가 빠지는 것을 확인했습니다. 지금은 잭슨 설정을 따로 두지 않아서, 스프링의 매퍼와 `new ObjectMapper()`가 이 값들에 대해 같은 JSON을 만들기 때문입니다.
+
+**결과 화면**: API 응답이 바뀌지 않아 diff를 캡처했습니다.
+
+![커밋 006 변경점](docs/images/006-diff.png)
+
+### 확인 질문과 답
+
+- Q. 응답이 똑같은데 왜 바꾸나요?
+  - A. 지금 같은 것은 잭슨 설정이 없어서입니다. 나중에 `spring.jackson.*` 설정이나 잭슨 모듈을 넣으면 스프링의 매퍼에만 적용됩니다. 그때 `Ut.json`이 따로 만든 매퍼를 쓰고 있으면 컨트롤러 응답과 필터·시큐리티의 오류 응답이 서로 다른 규칙으로 만들어집니다. 매퍼를 하나로 맞춰 두면 그런 일이 생기지 않습니다.
+- Q. 앱이 다 뜨기 전에 `Ut.json.toString`을 부르면 어떻게 되나요?
+  - A. `objectMapper`가 아직 `null`이라 [82]에서 `NullPointerException`이 나고, [83]의 `catch (Exception e)`가 잡아서 `defaultValue`(인자 하나짜리면 `null`)를 돌려줍니다. 스프링 없이 도는 단위 테스트에서 `Ut.json`을 부를 때도 같습니다. 이 프로젝트에서 `Ut.json`을 부르는 곳은 요청을 처리할 때(필터·시큐리티 핸들러)뿐이라, 그때는 이미 `postConstruct`가 끝나 있습니다.
+- Q. 강의 첫 단계처럼 `Ut.json`이 `AppConfig.getObjectMapper()`를 부르면 안 되나요?
+  - A. 동작은 같습니다. 다만 범용 도구인 `Ut`가 이 앱의 설정 클래스 `AppConfig`를 import하게 됩니다. 넣어 주는 방식이면 `Ut`는 누가 매퍼를 넣는지 몰라도 되므로 다른 프로젝트에 그대로 가져가거나, 테스트에서 원하는 매퍼를 직접 넣어 쓸 수 있습니다.
+- Q. `@PostConstruct` 대신 생성자에서 넣으면 안 되나요?
+  - A. 생성자 주입으로 바꾸면 가능합니다. 지금 코드는 세터 주입이라, 생성자가 실행되는 시점에는 아직 `objectMapper`가 비어 있습니다. `@PostConstruct`는 세터 주입까지 끝난 뒤에 불리므로 값이 들어 있는 것이 보장됩니다.
